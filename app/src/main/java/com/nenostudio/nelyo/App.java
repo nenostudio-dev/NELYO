@@ -33,6 +33,9 @@ public class App extends Application {
     public static final String KEY_EMBED_THUMB = "embed_thumb";
     public static final String KEY_EMBED_SUBS = "embed_subs";
     public static final String KEY_CUSTOM_ARGS = "custom_args";
+    public static final String KEY_DOWNLOAD_NOTIFICATIONS = "download_notifications";
+    public static final String KEY_PERMISSIONS_PROMPTED = "permissions_prompted";
+    public static final String KEY_DOWNLOAD_PATH = "download_path";
 
     /** Theme spinner modes. Kept in sync with {@code R.array.theme_modes}. */
     public static final int THEME_SYSTEM = 0;
@@ -55,6 +58,11 @@ public class App extends Application {
         } catch (Throwable ignored) {
             // Appearance settings must never prevent the app from opening.
         }
+        try {
+            com.nenostudio.nelyo.notifications.DownloadNotifier.ensureChannel(this);
+        } catch (Throwable ignored) {
+            // Notification channel creation must never prevent the app from opening.
+        }
     }
 
     public static SharedPreferences prefs(Context context) {
@@ -70,6 +78,32 @@ public class App extends Application {
         // remains an opt-in on Android 12+.
         return Build.VERSION.SDK_INT >= 31
                 && prefs(context).getBoolean(KEY_DYNAMIC, false);
+    }
+
+    public static boolean downloadNotificationsEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_DOWNLOAD_NOTIFICATIONS, true);
+    }
+
+    public static void setDownloadNotificationsEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_DOWNLOAD_NOTIFICATIONS, enabled).apply();
+    }
+
+    public static boolean permissionsPrompted(Context context) {
+        return prefs(context).getBoolean(KEY_PERMISSIONS_PROMPTED, false);
+    }
+
+    public static void markPermissionsPrompted(Context context) {
+        prefs(context).edit().putBoolean(KEY_PERMISSIONS_PROMPTED, true).apply();
+    }
+
+    public static String customDownloadPath(Context context) {
+        String p = prefs(context).getString(KEY_DOWNLOAD_PATH, "");
+        return p == null ? "" : p.trim();
+    }
+
+    public static void setCustomDownloadPath(Context context, String path) {
+        String clean = path == null ? "" : path.trim();
+        prefs(context).edit().putString(KEY_DOWNLOAD_PATH, clean).apply();
     }
 
     public static int accentIndex(Context context) {

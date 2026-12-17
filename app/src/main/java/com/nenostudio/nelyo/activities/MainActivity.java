@@ -11,6 +11,7 @@ import com.nenostudio.nelyo.managers.SetupManager;
 import com.nenostudio.nelyo.models.QualityOptions;
 import com.nenostudio.nelyo.models.PlaylistEntry;
 import com.nenostudio.nelyo.models.DownloadRecord;
+import com.nenostudio.nelyo.notifications.DownloadNotifier;
 import com.nenostudio.nelyo.App;
 import com.nenostudio.nelyo.R;
 import com.nenostudio.nelyo.updates.UpdateChecker;
@@ -36,6 +37,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -118,8 +120,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_COOKIES = 1001;
     private static final int REQ_STORAGE = 1002;
     private static final int REQ_PLAYLIST = 1003;
+    private static final int REQ_PERMISSIONS = 1004;
+    private static final int REQ_DOWNLOAD_DIR = 1005;
 
     public static final String EXTRA_OPEN_UPDATES = "open_updates";
+    public static final String EXTRA_OPEN_DOWNLOADS = "open_downloads";
     private static boolean autoUpdateCheckedThisProcess = false;
 
     private static final String[] SUBS = {null, "en", "bn", "en,bn", "all"};
@@ -154,13 +159,18 @@ public class MainActivity extends AppCompatActivity {
     private UpdateInfo availableAppUpdate = null;
     private Button pasteBtn, clearDownloadsBtn, setupBtn, clearLogBtn, pauseBtn;
     private Button playlistSelectBtn, playlistSelectAllBtn;
-    private Button manageCookiesBtn, importCookiesBtn;
+    private Button manageCookiesBtn, importCookiesBtn, managePermissionsBtn, openLicensesBtn;
+    private Button chooseDownloadPathBtn, resetDownloadPathBtn;
     private SwitchCompat dynamicColorSwitch, playlistSwitch, embedMetaSwitch;
-    private SwitchCompat embedThumbSwitch, embedSubsSwitch;
+    private SwitchCompat embedThumbSwitch, embedSubsSwitch, downloadNotifSwitch;
     private ProgressBar scanProgress, progressBar;
     private TextView scanStatus, platformText, outputText, statusText, logText, selectedTrackText;
     private TextView audioSourceText, engineText, playlistInfo, playlistSummary, cookieSummary;
-    private TextView playlistCardTitle, formatHint, audioQualityLabel;
+    private TextView playlistCardTitle, formatHint, audioQualityLabel, notifPermStatus;
+    private TextView downloadPathText, homeDownloadPathHint, allPermissionsSummary;
+    private boolean updatingNotifSwitch = false;
+    private boolean pendingEnableNotifFromPermission = false;
+    private boolean pendingPickDownloadDirFromPermission = false;
     private MaterialSwitch imageAudioSwitch;
     private ScrollView logScroll;
 
@@ -562,24 +572,16 @@ public class MainActivity extends AppCompatActivity {
         loadDownloadHistory();
 
         Intent incoming = getIntent();
-        if (Intent.ACTION_SEND.equals(incoming.getAction())
-                && incoming.getType() != null
-                && incoming.getType().startsWith("text/")) {
-            String shared = incoming.getStringExtra(Intent.EXTRA_TEXT);
-            if (shared != null) urlInput.setText(shared);
-        }
+        handleIncomingIntent(incoming);
 
-        if (Build.VERSION.SDK_INT <= 29
-                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                    new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                            Manifest.permission.READ_EXTERNAL_STORAGE},
-                    REQ_STORAGE);
+        if (PermissionActivity.shouldAutoPrompt(this)
+                && (incoming == null || !Intent.ACTION_SEND.equals(incoming.getAction()))) {
+            startActivityForResult(new Intent(this, PermissionActivity.class), REQ_PERMISSIONS);
         }
 
         CookieStore.importLegacy(this);
         refreshActiveCookies();
+        refreshNotificationSettingsUi();
         executor.execute(this::initialize);
         } catch (Throwable t) {
             startupFailed = true;
@@ -588,11 +590,39 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (startupFailed) return;
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent incoming) {
+        if (incoming == null) return;
+        if (Intent.ACTION_SEND.equals(incoming.getAction())
+                && incoming.getType() != null
+                && incoming.getType().startsWith("text/")) {
+            String shared = incoming.getStringExtra(Intent.EXTRA_TEXT);
+            if (shared != null && urlInput != null) {
+                urlInput.setText(shared);
+                if (bottomNav != null) bottomNav.setSelectedItemId(R.id.nav_home);
+            }
+        } else if (incoming.getBooleanExtra(EXTRA_OPEN_DOWNLOADS, false)) {
+            if (bottomNav != null) bottomNav.setSelectedItemId(R.id.nav_downloads);
+            else showTab(R.id.nav_downloads);
+        } else if (incoming.getBooleanExtra(EXTRA_OPEN_UPDATES, false)) {
+            if (bottomNav != null) bottomNav.setSelectedItemId(R.id.nav_settings);
+            else showTab(R.id.nav_settings);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (startupFailed) return;
-        // Cookie profiles may have changed in Settings/CookieActivity.
+        // Cookie profiles and OS notification permissions may have changed.
         refreshActiveCookies();
+        refreshNotificationSettingsUi();
     }
 
     private void refreshActiveCookies() {
@@ -632,6 +662,7 @@ public class MainActivity extends AppCompatActivity {
                     YoutubeDL.getInstance().destroyProcessById(id);
                 } catch (Throwable ignored) { }
             }
+            DownloadNotifier.cancel(this);
         }
         executor.shutdownNow();
         uiHandler.removeCallbacksAndMessages(null);
@@ -2215,6 +2246,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String rootDir() {
+        String custom = App.customDownloadPath(this);
+        if (!custom.isEmpty()) {
+            File customDir = new File(custom);
+            if (customDir.exists() || customDir.mkdirs()) return customDir.getAbsolutePath();
+        }
         File pub = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS);
         File dir = new File(pub, "NELYO");
@@ -2496,6 +2532,7 @@ public class MainActivity extends AppCompatActivity {
         activeDownloadId = record.id;
         activeJob = job;
         addDownloadRecord(record);
+        DownloadNotifier.showStarting(this, record.title, record.itemLabel);
 
         setBusy(true);
         progressBar.setProgress(0);
@@ -3178,6 +3215,16 @@ public class MainActivity extends AppCompatActivity {
         pauseBtn.setEnabled(true);
         cancelBtn.setEnabled(true);
         updateActiveRecordStatus(DownloadRecord.STATUS_STARTING);
+        DownloadRecord activeRecord = findRecord(job.recordId);
+        if (activeRecord != null) {
+            if (activeRecord.progress > 0) {
+                DownloadNotifier.showProgress(this, activeRecord.title, activeRecord.progress,
+                        Math.max(1, activeRecord.itemIndex), Math.max(1, activeRecord.itemCount),
+                        activeRecord.itemLabel);
+            } else {
+                DownloadNotifier.showStarting(this, activeRecord.title, "Resuming download…");
+            }
+        }
         appendLog("Resuming playlist queue at item " + (job.itemsDone + 1) + ".");
         executor.execute(() -> runJob(job));
     }
@@ -3192,6 +3239,11 @@ public class MainActivity extends AppCompatActivity {
         pauseBtn.setEnabled(true);
         cancelBtn.setEnabled(true);
         updateActiveRecordStatus(DownloadRecord.STATUS_PAUSED);
+        DownloadRecord pausedRecord = findRecord(job.recordId);
+        if (pausedRecord != null) {
+            DownloadNotifier.showPaused(this, pausedRecord.title, pausedRecord.progress,
+                    pausedRecord.itemIndex, pausedRecord.itemCount);
+        }
         appendLog("Download paused. Tap Resume to continue from the partial file.");
         DownloadStore.save(this, downloadRecords);
     }
@@ -3224,7 +3276,7 @@ public class MainActivity extends AppCompatActivity {
                     : DateFormat.format("yyyy-MM-dd HH:mm", last).toString());
         }
         if (cached != null) {
-            availableAppUpdate = cached.versionCode > UpdateChecker.installedVersionCode(this) ? cached : null;
+            availableAppUpdate = UpdateChecker.isUpdateAvailable(this, cached) ? cached : null;
             if (appLatestVersionText != null) appLatestVersionText.setText(cached.versionName);
         } else {
             availableAppUpdate = null;
@@ -3472,6 +3524,46 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DOWNLOAD_DIR) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            Uri treeUri = data.getData();
+            try {
+                int takeFlags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+            } catch (Throwable ignored) { }
+            String resolved = resolveTreeUriToPath(treeUri);
+            if (resolved == null || resolved.isEmpty()) {
+                toast("Could not use that folder — choose a folder on device storage");
+                return;
+            }
+            if (!isWritableDir(new File(resolved))) {
+                toast("That folder is not writable — try a folder inside Download, Movies, Music, or Documents");
+                return;
+            }
+            App.setCustomDownloadPath(this, resolved);
+            refreshDownloadPathUi();
+            toast("Download folder set to " + resolved);
+            return;
+        }
+        if (requestCode == REQ_PERMISSIONS) {
+            boolean granted = DownloadNotifier.hasPermission(this)
+                    && DownloadNotifier.systemEnabled(this);
+            if (pendingEnableNotifFromPermission) {
+                pendingEnableNotifFromPermission = false;
+                if (granted) {
+                    App.setDownloadNotificationsEnabled(this, true);
+                }
+            }
+            boolean openPicker = pendingPickDownloadDirFromPermission;
+            pendingPickDownloadDirFromPermission = false;
+            refreshNotificationSettingsUi();
+            syncActiveDownloadNotification();
+            if (openPicker && !PermissionActivity.needsStoragePermission(this)) {
+                launchDownloadFolderPicker();
+            }
+            return;
+        }
         if (requestCode == REQ_PLAYLIST) {
             if (resultCode == RESULT_OK && data != null) {
                 updatePlaylistUi();
@@ -3611,6 +3703,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (itemId == R.id.nav_downloads) {
             renderDownloads();
         } else if (itemId == R.id.nav_settings) {
+            refreshNotificationSettingsUi();
             try {
                 refreshUpdateUi();
             } catch (Throwable ignored) {
@@ -3623,6 +3716,11 @@ public class MainActivity extends AppCompatActivity {
         themeSpin = findViewById(R.id.themeSpin);
         accentSpin = findViewById(R.id.accentSpin);
         dynamicColorSwitch = findViewById(R.id.dynamicColorSwitch);
+        downloadNotifSwitch = findViewById(R.id.downloadNotifSwitch);
+        notifPermStatus = findViewById(R.id.notifPermStatus);
+        allPermissionsSummary = findViewById(R.id.allPermissionsSummary);
+        managePermissionsBtn = findViewById(R.id.managePermissionsBtn);
+        openLicensesBtn = findViewById(R.id.openLicensesBtn);
         playlistSwitch = findViewById(R.id.playlistSwitch);
         embedMetaSwitch = findViewById(R.id.embedMetaSwitch);
         embedThumbSwitch = findViewById(R.id.embedThumbSwitch);
@@ -3630,6 +3728,10 @@ public class MainActivity extends AppCompatActivity {
         cookieSummary = findViewById(R.id.cookieSummary);
         manageCookiesBtn = findViewById(R.id.manageCookiesBtn);
         importCookiesBtn = findViewById(R.id.importCookiesBtn);
+        downloadPathText = findViewById(R.id.downloadPathText);
+        homeDownloadPathHint = findViewById(R.id.homeDownloadPathHint);
+        chooseDownloadPathBtn = findViewById(R.id.chooseDownloadPathBtn);
+        resetDownloadPathBtn = findViewById(R.id.resetDownloadPathBtn);
 
         SharedPreferences prefs = App.prefs(this);
         themeSpin.setSelection(prefs.getInt(App.KEY_THEME, App.THEME_LIGHT));
@@ -3686,6 +3788,57 @@ public class MainActivity extends AppCompatActivity {
                 startActivity(new Intent(this, CookieActivity.class)));
         importCookiesBtn.setOnClickListener(v -> pickCookies());
 
+        if (managePermissionsBtn != null) {
+            managePermissionsBtn.setOnClickListener(v ->
+                    startActivityForResult(new Intent(this, PermissionActivity.class)
+                            .putExtra(PermissionActivity.EXTRA_FROM_SETTINGS, true),
+                            REQ_PERMISSIONS));
+        }
+        if (openLicensesBtn != null) {
+            openLicensesBtn.setOnClickListener(v ->
+                    startActivity(new Intent(this, LicensesActivity.class)));
+        }
+        if (downloadNotifSwitch != null) {
+            downloadNotifSwitch.setOnCheckedChangeListener((button, checked) -> {
+                if (updatingNotifSwitch) return;
+                if (!checked) {
+                    App.setDownloadNotificationsEnabled(MainActivity.this, false);
+                    DownloadNotifier.cancel(MainActivity.this);
+                    refreshNotificationSettingsUi();
+                    return;
+                }
+                boolean allowed = DownloadNotifier.hasPermission(MainActivity.this)
+                        && DownloadNotifier.systemEnabled(MainActivity.this);
+                if (allowed) {
+                    App.setDownloadNotificationsEnabled(MainActivity.this, true);
+                    refreshNotificationSettingsUi();
+                    syncActiveDownloadNotification();
+                } else {
+                    updatingNotifSwitch = true;
+                    downloadNotifSwitch.setChecked(false);
+                    updatingNotifSwitch = false;
+                    pendingEnableNotifFromPermission = true;
+                    startActivityForResult(new Intent(MainActivity.this, PermissionActivity.class)
+                            .putExtra(PermissionActivity.EXTRA_FROM_SETTINGS, true)
+                            .putExtra(PermissionActivity.EXTRA_REQUEST_NOTIFICATIONS, true),
+                            REQ_PERMISSIONS);
+                }
+            });
+        }
+        refreshNotificationSettingsUi();
+
+        if (chooseDownloadPathBtn != null) {
+            chooseDownloadPathBtn.setOnClickListener(v -> pickDownloadFolder());
+        }
+        if (resetDownloadPathBtn != null) {
+            resetDownloadPathBtn.setOnClickListener(v -> {
+                App.setCustomDownloadPath(MainActivity.this, "");
+                refreshDownloadPathUi();
+                toast("Download folder reset to default");
+            });
+        }
+        refreshDownloadPathUi();
+
         playlistSwitch.setOnCheckedChangeListener((button, checked) ->
                 App.prefs(MainActivity.this).edit()
                         .putBoolean(App.KEY_PLAYLIST, checked).apply());
@@ -3707,6 +3860,143 @@ public class MainActivity extends AppCompatActivity {
                         .putString(App.KEY_CUSTOM_ARGS, s.toString()).apply();
             }
         });
+    }
+
+    private void pickDownloadFolder() {
+        if (PermissionActivity.needsStoragePermission(this)) {
+            pendingPickDownloadDirFromPermission = true;
+            startActivityForResult(new Intent(this, PermissionActivity.class)
+                    .putExtra(PermissionActivity.EXTRA_FROM_SETTINGS, true)
+                    .putExtra(PermissionActivity.EXTRA_REQUEST_STORAGE, true),
+                    REQ_PERMISSIONS);
+            return;
+        }
+        launchDownloadFolderPicker();
+    }
+
+    private void launchDownloadFolderPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_DOWNLOAD_DIR);
+        } catch (Exception e) {
+            toast("No folder picker available on this device");
+        }
+    }
+
+    private void refreshDownloadPathUi() {
+        String custom = App.customDownloadPath(this);
+        boolean hasCustom = !custom.isEmpty();
+        if (downloadPathText != null) {
+            downloadPathText.setText(hasCustom ? custom : "Default (Downloads/NELYO)");
+        }
+        if (resetDownloadPathBtn != null) {
+            resetDownloadPathBtn.setVisibility(hasCustom ? View.VISIBLE : View.GONE);
+        }
+        if (homeDownloadPathHint != null) {
+            homeDownloadPathHint.setText("Downloads are saved under "
+                    + (hasCustom ? custom : "Downloads/NELYO") + ".");
+        }
+        if (urlInput != null && outputText != null) {
+            String u = extractUrl(urlInput.getText().toString().trim());
+            if (u != null) {
+                outputText.setText("Output: " + outputDescription(u, scannedMediaType()));
+            }
+        }
+    }
+
+    /** Resolves an ACTION_OPEN_DOCUMENT_TREE URI to a local filesystem path. */
+    private String resolveTreeUriToPath(Uri treeUri) {
+        if (treeUri == null) return null;
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId == null || docId.trim().isEmpty()) return null;
+            if (docId.startsWith("raw:")) {
+                return docId.substring(4);
+            }
+            int colon = docId.indexOf(':');
+            String volume = colon >= 0 ? docId.substring(0, colon) : docId;
+            String rel = colon >= 0 ? docId.substring(colon + 1) : "";
+            while (rel.startsWith("/")) rel = rel.substring(1);
+
+            if ("primary".equalsIgnoreCase(volume)) {
+                File base = Environment.getExternalStorageDirectory();
+                return rel.isEmpty() ? base.getAbsolutePath()
+                        : new File(base, rel).getAbsolutePath();
+            }
+            if ("home".equalsIgnoreCase(volume)) {
+                File docs = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOCUMENTS);
+                return rel.isEmpty() ? docs.getAbsolutePath()
+                        : new File(docs, rel).getAbsolutePath();
+            }
+            if (!volume.isEmpty()) {
+                File storage = new File("/storage/" + volume);
+                return rel.isEmpty() ? storage.getAbsolutePath()
+                        : new File(storage, rel).getAbsolutePath();
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private void refreshNotificationSettingsUi() {
+        boolean prefOn = App.downloadNotificationsEnabled(this);
+        boolean permGranted = DownloadNotifier.hasPermission(this);
+        boolean sysEnabled = DownloadNotifier.systemEnabled(this);
+        boolean effectiveOn = prefOn && permGranted && sysEnabled;
+
+        if (downloadNotifSwitch != null) {
+            updatingNotifSwitch = true;
+            downloadNotifSwitch.setChecked(effectiveOn);
+            updatingNotifSwitch = false;
+        }
+        if (notifPermStatus != null) {
+            int fallback = App.isNight(this) ? 0xFFFFFFFF : 0xFF24221C;
+            if (!permGranted) {
+                notifPermStatus.setText("Notification permission not granted");
+                notifPermStatus.setTextColor(App.themeColor(this,
+                        com.google.android.material.R.attr.colorOnSurfaceVariant, fallback));
+            } else if (!sysEnabled) {
+                notifPermStatus.setText("Disabled in Android notification settings");
+                notifPermStatus.setTextColor(App.themeColor(this,
+                        com.google.android.material.R.attr.colorError, fallback));
+            } else if (prefOn) {
+                notifPermStatus.setText("On · Silent progress (no sound)");
+                notifPermStatus.setTextColor(App.themeColor(this,
+                        com.google.android.material.R.attr.colorPrimary, fallback));
+            } else {
+                notifPermStatus.setText("Off · Download progress notifications muted");
+                notifPermStatus.setTextColor(App.themeColor(this,
+                        com.google.android.material.R.attr.colorOnSurfaceVariant, fallback));
+            }
+        }
+        if (allPermissionsSummary != null) {
+            allPermissionsSummary.setText(PermissionActivity.summaryText(this));
+        }
+    }
+
+    private void syncActiveDownloadNotification() {
+        DownloadJob job = activeJob;
+        if (job == null || job.finished) return;
+        DownloadRecord record = findRecord(job.recordId);
+        if (record == null) return;
+        if (!DownloadNotifier.canPost(this)) {
+            DownloadNotifier.cancel(this);
+            return;
+        }
+        if (job.paused) {
+            DownloadNotifier.showPaused(this, record.title, record.progress,
+                    record.itemIndex, record.itemCount);
+        } else if (record.progress > 0 || record.itemIndex > 0) {
+            DownloadNotifier.showProgress(this, record.title, record.progress,
+                    Math.max(1, record.itemIndex), Math.max(1, record.itemCount),
+                    record.itemLabel);
+        } else {
+            DownloadNotifier.showStarting(this, record.title, record.itemLabel);
+        }
     }
 
     /** Maps the theme spinner position to an AppCompat night mode. */
@@ -3854,6 +4144,7 @@ public class MainActivity extends AppCompatActivity {
         record.itemLabel = label;
         record.status = DownloadRecord.STATUS_DOWNLOADING;
         updateRecordView(record);
+        DownloadNotifier.showProgress(this, record.title, record.progress, itemNo, total, label);
     }
 
     private void updateActiveRecordStatus(String status) {
@@ -3881,6 +4172,7 @@ public class MainActivity extends AppCompatActivity {
             record.status = DownloadRecord.STATUS_DOWNLOADING;
         }
         updateRecordView(record);
+        DownloadNotifier.showProgress(this, record.title, percent, itemNo, total, record.itemLabel);
     }
 
     /** Finalizes the active record exactly once. */
@@ -3920,10 +4212,17 @@ public class MainActivity extends AppCompatActivity {
         setBusy(false);
         if (DownloadRecord.STATUS_COMPLETED.equals(status)) {
             statusText.setText("100%");
+            DownloadNotifier.showCompleted(this,
+                    record != null ? record.title : job.playlistTitle,
+                    record != null ? record.itemCount : 1,
+                    job.failedItems);
         } else if (DownloadRecord.STATUS_CANCELLED.equals(status)) {
             statusText.setText("Cancelled");
+            DownloadNotifier.cancel(this);
         } else if (DownloadRecord.STATUS_FAILED.equals(status)) {
             statusText.setText("Failed");
+            DownloadNotifier.showFailed(this,
+                    record != null ? record.title : job.playlistTitle);
         }
     }
 
@@ -3994,6 +4293,7 @@ public class MainActivity extends AppCompatActivity {
         activeDownloadId = retry.id;
         activeJob = job;
         addDownloadRecord(retry);
+        DownloadNotifier.showStarting(this, retry.title, retry.itemLabel);
 
         setBusy(true);
         progressBar.setProgress(0);

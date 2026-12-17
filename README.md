@@ -123,7 +123,8 @@ The main shell uses the same paper palette:
   (finished) actions.
 - **Logs** is a dedicated dark console with selectable text, Copy and Clear.
 - **Settings** groups appearance (Light/Dark/System, optional dynamic color, custom
-  accent), download defaults (playlist detection, metadata, thumbnail, subtitle
+  accent), silent download progress notifications (on/off toggle + themed Permissions
+  screen), download defaults (playlist detection, metadata, thumbnail, subtitle
   embedding), extra yt-dlp arguments, cookie profiles, engine update and setup/repair.
 - Vector icons throughout, 48dp minimum touch targets, and clear disabled states for
   actions that are not available yet.
@@ -228,6 +229,12 @@ The main shell uses the same paper palette:
   errors stream into the dedicated **Logs** tab. Log writes are buffered, progress
   updates are throttled, and all chip/spinner/switch state is snapshotted on the UI
   thread before background work, so downloads stay responsive.
+- **Silent download progress notifications** — live progress bar, item counts, pause,
+  completion and failure states appear in the Android notification bar with sound and
+  vibration disabled (`IMPORTANCE_LOW` silent channel). Toggle them on or off any time
+  in **Settings → Notifications**, or open the themed **Permissions** screen (matching
+  light, dark, custom accent and Material You palettes) to grant notification and
+  legacy storage permissions. Tapping a notification opens the **Downloads** tab.
 - **Download history survives restarts**; jobs interrupted by the app being killed are
   marked Failed rather than left stuck at "Downloading".
 - Accepts a link pasted into the box or shared from another app.

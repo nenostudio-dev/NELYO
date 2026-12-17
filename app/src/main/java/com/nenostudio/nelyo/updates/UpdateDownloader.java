@@ -52,7 +52,10 @@ public final class UpdateDownloader {
         // Clean old/incomplete APKs.
         cleanupOld(dir, null);
 
-        String name = "nelyo-" + info.versionCode + ".apk";
+        String safeVersion = (info.versionName == null || info.versionName.isEmpty())
+                ? String.valueOf(info.versionCode)
+                : info.versionName.replaceAll("[^A-Za-z0-9._-]+", "_");
+        String name = "nelyo-" + safeVersion + ".apk";
         File out = new File(dir, name);
         File part = new File(dir, name + ".part");
         if (out.exists() && out.length() > 1024) {

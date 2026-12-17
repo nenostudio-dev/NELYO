@@ -3,28 +3,23 @@
 package com.nenostudio.nelyo.updates;
 
 /**
- * Centralized update configuration. Replace UPDATE_API_URL with your real
- * HTTPS endpoint (self-hosted JSON or a server that serves this JSON shape).
- *
- * Expected JSON:
- * {
- *   "versionCode": 2612003,
- *   "versionName": "1.26.12(3)",
- *   "downloadUrl": "https://example.com/nelyo.apk",
- *   "releaseNotes": "...",
- *   "forceUpdate": false,
- *   "sha256": "optional hex sha256 of apk"
- * }
+ * Centralized GitHub Releases update configuration for NELYO.
+ * Checks {@code https://api.github.com/repos/<owner>/<repo>/releases/latest}
+ * and downloads the matching APK asset directly from GitHub Releases.
  */
 public final class UpdateConfig {
     private UpdateConfig() { }
 
-    /**
-     * Placeholder endpoint. Keep HTTPS. The updater treats a placeholder/empty
-     * URL as "not configured" and reports a clear message instead of crashing.
-     */
-    public static final String UPDATE_API_URL =
-            "https://example.com/nelyo/update.json";
+    public static final String GITHUB_OWNER = "nenostudio-dev";
+    public static final String GITHUB_REPO = "NELYO";
+
+    /** GitHub Releases API endpoint for the latest published release. */
+    public static final String GITHUB_LATEST_RELEASE_API =
+            "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";
+
+    /** Fallback web URL for viewing releases on GitHub. */
+    public static final String GITHUB_RELEASES_URL =
+            "https://github.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases";
 
     /** Minimum interval for automatic checks (milliseconds). */
     public static final long AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L; // 6 hours
@@ -38,8 +33,7 @@ public final class UpdateConfig {
     public static final long NOTIFICATION_REPEAT_MS = 24L * 60L * 60L * 1000L;
 
     public static boolean isConfigured() {
-        return isHttpsUrl(UPDATE_API_URL)
-                && !UPDATE_API_URL.contains("example.com/nelyo/update.json");
+        return isHttpsUrl(GITHUB_LATEST_RELEASE_API);
     }
 
     public static boolean isHttpsUrl(String url) {

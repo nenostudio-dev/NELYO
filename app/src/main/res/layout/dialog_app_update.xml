@@ -12,9 +12,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Update available"
-        android:textStyle="bold"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="18sp"
-        android:textColor="?attr/colorOnSurface" />
+        android:textStyle="bold" />
 
     <TextView
         android:id="@+id/updateVersions"
@@ -28,17 +28,24 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="What's new"
-        android:textStyle="bold"
-        android:textColor="?attr/colorOnSurface" />
+        android:text="Release notes"
+        android:textColor="?attr/colorOnSurface"
+        android:textStyle="bold" />
 
-    <TextView
-        android:id="@+id/updateNotes"
+    <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="160dp"
         android:layout_marginTop="6dp"
-        android:textColor="?attr/colorOnSurfaceVariant"
-        android:textSize="14sp" />
+        android:fadeScrollbars="false">
+
+        <TextView
+            android:id="@+id/updateNotes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineSpacingExtra="2dp"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="13sp" />
+    </ScrollView>
 
     <ProgressBar
         android:id="@+id/updateProgress"

@@ -53,11 +53,10 @@ public final class UpdateInstaller {
         if (!context.getPackageName().equals(archive.packageName)) {
             return new VerifyResult(false, "Update package does not match this app.");
         }
-        if (info != null && info.versionCode > 0) {
-            long archiveCode = Build.VERSION.SDK_INT >= 28 ? archive.getLongVersionCode() : archive.versionCode;
-            if (archiveCode != info.versionCode) {
-                return new VerifyResult(false, "Downloaded APK version does not match update info.");
-            }
+        long archiveCode = Build.VERSION.SDK_INT >= 28 ? archive.getLongVersionCode() : archive.versionCode;
+        long installedCode = UpdateChecker.installedVersionCode(context);
+        if (installedCode > 0 && archiveCode < installedCode) {
+            return new VerifyResult(false, "Downloaded APK is older than the installed version.");
         }
 
         // Signature identity check.
