@@ -10,12 +10,16 @@ android {
         applicationId 'com.nenostudio.nelyo'
         minSdk 24
         targetSdk 35
-        versionCode 2612002
-        versionName '1.26.12(2)'
-        ndk {
-            // One build for phones and tablets. The aria2c runtime is fetched
-            // during setup, so no "lite"/"full" flavours are needed anymore.
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        versionCode 2612003
+        versionName '1.26.12(3)'
+    }
+
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a'
+            universalApk true
         }
     }
 
@@ -48,7 +52,9 @@ android {
             excludes += [
                     '**/libpython.zip.so',
                     '**/libffmpeg.zip.so',
-                    '**/libaria2c.zip.so'
+                    '**/libaria2c.zip.so',
+                    'lib/x86/**',
+                    'lib/x86_64/**'
             ]
             useLegacyPackaging true
         }

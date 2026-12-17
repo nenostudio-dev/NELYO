@@ -1747,7 +1747,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:lineSpacingExtra="2dp"
-                            android:text="Version 1.26.12(2) · GPL-3.0\nPowered by yt-dlp, FFmpeg, aria2c and youtubedl-android." />
+                            android:text="Version 1.26.12(3) · GPL-3.0\nPowered by yt-dlp, FFmpeg, aria2c and youtubedl-android." />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/openLicensesBtn"
