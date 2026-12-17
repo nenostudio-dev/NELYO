@@ -1,0 +1,24 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+local.properties
+.externalNativeBuild/
+.cxx/
+captures/
+
+# IDE / OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Generated binaries (publish these as GitHub Releases instead)
+*.apk
+*.aab
+*.app
+
+# Logs and temporary files
+*.log
+*.tmp
+*.part

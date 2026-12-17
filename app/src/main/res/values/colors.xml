@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<resources>
+    <!--
+      Default app palette, derived from the playlist download page:
+      warm paper background, ink text and olive actions.
+    -->
+    <color name="primary">#55641C</color>
+    <color name="on_primary">#FFFCF3</color>
+    <color name="primary_container">#E8EAD2</color>
+    <color name="on_primary_container">#2A2E12</color>
+    <color name="primary_dark">#414C14</color>
+    <color name="primary_soft">#E8EAD2</color>
+
+    <color name="secondary">#5A6133</color>
+    <color name="on_secondary">#FFFCF3</color>
+    <color name="secondary_container">#EDEADB</color>
+    <color name="on_secondary_container">#33321F</color>
+    <color name="accent">#5A6133</color>
+    <color name="accent_soft">#EFEADB</color>
+    <color name="violet">#7A6A3A</color>
+
+    <!-- Surfaces -->
+    <color name="screen_bg">#FFFCF3</color>
+    <color name="surface">#FFFCF3</color>
+    <color name="surface_variant">#EFE9DA</color>
+    <color name="on_surface">#24221C</color>
+    <color name="on_surface_variant">#615C50</color>
+    <color name="card_bg">#FFFFFF</color>
+    <color name="card_stroke">#E7E0CF</color>
+    <color name="card_stroke_strong">#B8B19D</color>
+    <color name="field_stroke">#DFD8C6</color>
+    <color name="field_bg">#FFFFFF</color>
+    <color name="panel_bg">#F4EFE1</color>
+    <color name="divider">#EAE3D2</color>
+    <color name="outline">#B8B19D</color>
+    <color name="outline_variant">#E4DCC9</color>
+
+    <!-- Text -->
+    <color name="text_main">#24221C</color>
+    <color name="text_muted">#5E5A4E</color>
+    <color name="white">#FFFFFF</color>
+    <color name="header_text_dim">#E8EAD2</color>
+
+    <!-- State -->
+    <color name="error">#A33A32</color>
+    <color name="on_error">#FFFFFF</color>
+    <color name="error_container">#F7DDD9</color>
+    <color name="on_error_container">#410E0B</color>
+    <color name="success">#4C6A28</color>
+    <color name="warning">#7B5B13</color>
+
+    <!-- Log console -->
+    <color name="log_bg">#12130F</color>
+    <color name="log_border">#2E2F26</color>
+    <color name="log_text">#E2E8F0</color>
+    <color name="log_label">#94A3B8</color>
+
+    <color name="ripple">#1A55641C</color>
+
+    <!-- Custom accent palettes (light). Surfaces stay warm paper. -->
+    <color name="blue_primary">#2E5AAC</color>
+    <color name="blue_on_primary">#FFFFFF</color>
+    <color name="blue_primary_container">#DCE6FF</color>
+    <color name="blue_on_primary_container">#0A1B3D</color>
+    <color name="blue_secondary">#4A5C92</color>
+    <color name="blue_on_secondary">#FFFFFF</color>
+    <color name="blue_secondary_container">#DDE4F5</color>
+    <color name="blue_on_secondary_container">#121B33</color>
+    <color name="blue_tertiary">#3F6373</color>
+
+    <color name="violet_primary">#6750A4</color>
+    <color name="violet_on_primary">#FFFFFF</color>
+    <color name="violet_primary_container">#E9DDFF</color>
+    <color name="violet_on_primary_container">#22005D</color>
+    <color name="violet_secondary">#625B71</color>
+    <color name="violet_on_secondary">#FFFFFF</color>
+    <color name="violet_secondary_container">#E8DEF8</color>
+    <color name="violet_on_secondary_container">#1E192B</color>
+    <color name="violet_tertiary">#7D5260</color>
+
+    <color name="rose_primary">#9C4055</color>
+    <color name="rose_on_primary">#FFFFFF</color>
+    <color name="rose_primary_container">#FFD9DE</color>
+    <color name="rose_on_primary_container">#3F0018</color>
+    <color name="rose_secondary">#75565C</color>
+    <color name="rose_on_secondary">#FFFFFF</color>
+    <color name="rose_secondary_container">#FFD9DE</color>
+    <color name="rose_on_secondary_container">#2C151A</color>
+    <color name="rose_tertiary">#7C5635</color>
+
+    <color name="teal_primary">#00696E</color>
+    <color name="teal_on_primary">#FFFFFF</color>
+    <color name="teal_primary_container">#9CF1F6</color>
+    <color name="teal_on_primary_container">#002022</color>
+    <color name="teal_secondary">#4A6365</color>
+    <color name="teal_on_secondary">#FFFFFF</color>
+    <color name="teal_secondary_container">#CCE8EA</color>
+    <color name="teal_on_secondary_container">#051F20</color>
+    <color name="teal_tertiary">#4C662B</color>
+
+    <color name="amber_primary">#7A5900</color>
+    <color name="amber_on_primary">#FFFFFF</color>
+    <color name="amber_primary_container">#FFDF9E</color>
+    <color name="amber_on_primary_container">#261A00</color>
+    <color name="amber_secondary">#6A5E3E</color>
+    <color name="amber_on_secondary">#FFFFFF</color>
+    <color name="amber_secondary_container">#F2E1BC</color>
+    <color name="amber_on_secondary_container">#241A00</color>
+    <color name="amber_tertiary">#4E644A</color>
+</resources>

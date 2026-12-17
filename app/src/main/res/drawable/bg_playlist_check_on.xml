@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="5dp" />
+            <solid android:color="?attr/colorPrimary" />
+        </shape>
+    </item>
+    <item
+        android:width="13dp"
+        android:height="13dp"
+        android:drawable="@drawable/ic_check_cream"
+        android:gravity="center" />
+</layer-list>

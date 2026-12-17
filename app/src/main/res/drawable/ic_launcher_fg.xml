@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<!-- NELYO — adaptive icon foreground (cream on olive) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+  <!-- outer refined ring -->
+  <path
+      android:pathData="M512,512m-455,0a455,455 0,1 1,910 0a455,455 0,1 1,-910 0"
+      android:strokeColor="#FFFCF3"
+      android:strokeWidth="22"
+      android:fillColor="@android:color/transparent"
+      android:strokeAlpha="0.9"/>
+  <!-- inner thin ring -->
+  <path
+      android:pathData="M512,512m-418,0a418,418 0,1 1,836 0a418,418 0,1 1,-836 0"
+      android:strokeColor="#FFFCF3"
+      android:strokeWidth="6"
+      android:fillColor="@android:color/transparent"
+      android:strokeAlpha="0.5"/>
+  <!-- Letter U -->
+  <path
+      android:pathData="M330,520 c0,-34 8,-66 24,-92 c16,-26 40,-42 72,-42 c26,0 50,12 66,36 c12,18 18,42 18,70 v180 c0,16 -10,30 -26,30 c-16,0 -26,-14 -26,-30 l-6,-178 c0,-10 -3,-18 -9,-24 c-6,-6 -14,-9 -24,-9 c-12,0 -20,5 -26,15 c-6,10 -9,22 -9,36 v180 c0,16 -10,30 -26,30 c-16,0 -26,-14 -26,-30 v-180 c0,-32 10,-62 30,-86 c20,-24 50,-38 88,-38 c34,0 62,14 78,42 c16,28 24,64 24,106 v180 c0,16 -10,30 -26,30 c-16,0 -26,-14 -26,-30"
+      android:fillColor="#FFFCF3"/>
+  <!-- Letter D -->
+  <path
+      android:pathData="M640,396 c-42,0 -78,18 -104,54 c-26,36 -40,86 -40,140 c0,52 14,100 40,136 c26,36 62,54 104,54 c44,0 80,-18 106,-54 c26,-36 40,-84 40,-136 c0,-54 -14,-104 -40,-140 c-26,-36 -62,-54 -106,-54 z M640,378 c34,0 62,14 82,42 c20,28 32,66 32,110 c0,46 -12,84 -32,110 c-20,28 -48,42 -82,42 c-34,0 -62,-14 -82,-42 c-20,-28 -32,-66 -32,-110 c0,-44 12,-82 32,-110 c20,-28 48,-42 82,-42 z"
+      android:fillColor="#FFFCF3"/>
+</vector>

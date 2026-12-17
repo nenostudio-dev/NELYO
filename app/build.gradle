@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.nenostudio.nelyo'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.nenostudio.nelyo'
+        minSdk 24
+        targetSdk 35
+        versionCode 2612002
+        versionName '1.26.12(2)'
+        ndk {
+            // One build for phones and tablets. The aria2c runtime is fetched
+            // during setup, so no "lite"/"full" flavours are needed anymore.
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        debug {
+            // R8/shrinking disabled: the runtime libraries use reflection and
+            // dynamic class loading, and APK size is already small because the
+            // heavy engine payloads are downloaded on first run.
+            minifyEnabled false
+            shrinkResources false
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        jniLibs {
+            // Small loader libraries stay in the APK; the big Python/ffmpeg/
+            // aria2c payload zips are downloaded once by SetupActivity.
+            // NOTE: res/raw/ytdlp is overridden by an empty placeholder in
+            // src/main/res/raw so the library's bundled 3 MB copy is not shipped.
+            excludes += [
+                    '**/libpython.zip.so',
+                    '**/libffmpeg.zip.so',
+                    '**/libaria2c.zip.so'
+            ]
+            useLegacyPackaging true
+        }
+    }
+
+    // One universal APK for both ARM ABIs. The heavy engine payloads are
+    // downloaded during setup, so ABI splits would only add install friction.
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+    // Needed by our own updater to store the installed yt-dlp version tag.
+    implementation 'io.github.junkfood02.youtubedl-android:common:0.18.1'
+    // Provides libaria2c.so (the executable). Its dependency-zip payload is
+    // excluded from the APK and downloaded during setup instead.
+    implementation 'io.github.junkfood02.youtubedl-android:aria2c:0.18.1'
+}

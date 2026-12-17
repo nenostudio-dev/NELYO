@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="?attr/colorOnSurface"
+        android:pathData="M18.3,5.71a1,1 0,0 1,0 1.42L13.41,12l4.89,4.87a1,1 0,0 1,-1.42 1.42L12,13.41l-4.88,4.88a1,1 0,0 1,-1.42 -1.42L10.59,12 5.7,7.13a1,1 0,0 1,1.42 -1.42L12,10.59l4.88,-4.88a1,1 0,0 1,1.42 0z" />
+</vector>

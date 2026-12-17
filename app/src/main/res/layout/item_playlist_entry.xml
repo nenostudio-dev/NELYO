@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="76dp"
+    android:background="?android:attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="17dp"
+    android:paddingEnd="14dp">
+
+    <ImageView
+        android:id="@+id/playlistEntryCheck"
+        android:layout_width="19dp"
+        android:layout_height="19dp"
+        android:contentDescription="@null"
+        android:src="@drawable/bg_playlist_check_off" />
+
+    <ImageView
+        android:id="@+id/playlistEntryThumb"
+        android:layout_width="108dp"
+        android:layout_height="61dp"
+        android:layout_marginStart="17dp"
+        android:background="@drawable/bg_playlist_thumb"
+        android:clipToOutline="true"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="7dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/playlistEntryTitle"
+            style="@style/PlaylistRowTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Video title" />
+
+        <TextView
+            android:id="@+id/playlistEntryMeta"
+            style="@style/PlaylistRowMeta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:text="Channel" />
+    </LinearLayout>
+</LinearLayout>

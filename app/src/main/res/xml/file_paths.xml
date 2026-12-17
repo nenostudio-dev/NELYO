@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- APK downloads for in-app updater -->
+    <cache-path name="updates_cache" path="updates/" />
+    <files-path name="updates_files" path="updates/" />
+    <external-cache-path name="updates_ext_cache" path="updates/" />
+</paths>

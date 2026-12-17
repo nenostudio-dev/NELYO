@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 nenostudio-dev -->
+<resources>
+    <string name="app_name">NELYO</string>
+
+    <string-array name="media_types">
+        <item>Video</item>
+        <item>Audio</item>
+    </string-array>
+
+    <string-array name="theme_modes">
+        <item>System default</item>
+        <item>Light</item>
+        <item>Dark</item>
+    </string-array>
+
+    <string-array name="accent_colors">
+        <item>Olive (default)</item>
+        <item>Blue</item>
+        <item>Violet</item>
+        <item>Rose</item>
+        <item>Teal</item>
+        <item>Amber</item>
+    </string-array>
+
+    <!-- New explicit audio selection modes -->
+    <string-array name="audio_modes">
+        <item>Auto (best track)</item>
+        <item>Choose language</item>
+        <item>All audio tracks</item>
+    </string-array>
+
+    <string-array name="merge_formats">
+        <item>mp4</item>
+        <item>mkv</item>
+        <item>webm</item>
+    </string-array>
+
+    <string-array name="subtitle_options">
+        <item>No subtitles</item>
+        <item>English</item>
+        <item>Bengali</item>
+        <item>English + Bengali</item>
+        <item>All languages</item>
+    </string-array>
+</resources>
