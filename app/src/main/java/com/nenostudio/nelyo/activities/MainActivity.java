@@ -1250,6 +1250,7 @@ public class MainActivity extends AppCompatActivity {
 
         final boolean instagram = "Instagram".equals(detectPlatform(url));
         YoutubeDLRequest req = new YoutubeDLRequest(url);
+        applyCacheDir(req);
         req.addOption("--dump-single-json");
         req.addOption("--skip-download");
         req.addOption("--no-warnings");
@@ -1495,6 +1496,7 @@ public class MainActivity extends AppCompatActivity {
 
     private JSONObject fetchVideoInfo(String videoUrl, int playlistItem) throws Exception {
         YoutubeDLRequest req = new YoutubeDLRequest(videoUrl);
+        applyCacheDir(req);
         req.addOption("--dump-single-json");
         req.addOption("--skip-download");
         req.addOption("--no-warnings");
@@ -2346,9 +2348,23 @@ public class MainActivity extends AppCompatActivity {
     // yt-dlp option helpers
     // ------------------------------------------------------------------
 
+    /**
+     * Persistent cache directory so yt-dlp reuses downloaded YouTube JS players
+     * and solved JS challenges across scans and downloads instead of re-fetching
+     * them on every request.
+     */
+    private void applyCacheDir(YoutubeDLRequest req) {
+        File dir = new File(getCacheDir(), "ytdlp-cache");
+        if (isWritableDir(dir)) {
+            req.addOption("--cache-dir", dir.getAbsolutePath());
+        }
+    }
+
     private void commonOptions(YoutubeDLRequest req, boolean useAria, boolean playlist) {
+        applyCacheDir(req);
         req.addOption("--no-mtime");
-        req.addOption("--concurrent-fragments", 4);
+        req.addOption("--concurrent-fragments", 8);
+        req.addOption("--buffer-size", "64K");
         if (!playlist) req.addOption("--no-playlist");
         String cookieArg = preparedCookiesPath();
         if (cookieArg != null) {
@@ -2356,6 +2372,13 @@ public class MainActivity extends AppCompatActivity {
         }
         if (useAria) {
             req.addOption("--downloader", "libaria2c.so");
+            req.addOption("--downloader-args",
+                    "aria2c:-x 16 -s 16 -k 1M --min-split-size=1M"
+                            + " --file-allocation=none"
+                            + " --optimize-concurrent-downloads=true"
+                            + " --disk-cache=32M");
+        } else {
+            req.addOption("--http-chunk-size", "10M");
         }
     }
 
