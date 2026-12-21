@@ -149,4 +149,22 @@ public final class QualityOptions {
         return exactAudio + "/" + upToAudio
                 + "/b[height=" + height + "]/b";
     }
+
+    /**
+     * Returns a yt-dlp {@code -S} format sort expression that keeps resolution,
+     * frame rate and HDR as top priority while preferring streams whose native
+     * container matches {@code container}, avoiding slow cross-container
+     * remuxing when merging long videos.
+     */
+    public static String formatSortForContainer(String container) {
+        if (container == null) return null;
+        String lower = container.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("mp4".equals(lower)) {
+            return "quality,res,fps,hdr:12,ext:mp4:m4a";
+        }
+        if ("webm".equals(lower)) {
+            return "quality,res,fps,hdr:12,ext:webm";
+        }
+        return null;
+    }
 }

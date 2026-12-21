@@ -3020,6 +3020,36 @@ public class MainActivity extends AppCompatActivity {
         return base + ".%(ext)s";
     }
 
+    /**
+     * Fast internal temp directory for yt-dlp downloads and FFmpeg merging.
+     * Shared storage (/storage/emulated/0) runs over Android FUSE, which makes
+     * multi-pass FFmpeg muxing and metadata/thumbnail embedding dramatically
+     * slower on long videos. Staging in app cache (native ext4/f2fs) and moving
+     * the finished file once to {@code outDir} avoids FUSE random-I/O overhead.
+     */
+    private File ytdlpTempDir() {
+        File dir = new File(getCacheDir(), "ytdlp-tmp");
+        return isWritableDir(dir) ? dir : null;
+    }
+
+    /**
+     * Configures {@code -P home:}, {@code -P temp:}, and relative {@code -o}
+     * so yt-dlp downloads, merges, and post-processes on native internal storage
+     * before moving the final output file to {@code outDir}.
+     * Note: yt-dlp ignores {@code -P} when {@code -o} is an absolute path, so
+     * {@code outputName} must be passed as a relative filename template.
+     */
+    private void configureOutputPaths(YoutubeDLRequest req, File outDir, String outputName) {
+        File tempDir = ytdlpTempDir();
+        if (tempDir != null && !tempDir.equals(outDir)) {
+            req.addOption("-P", "home:" + outDir.getAbsolutePath());
+            req.addOption("-P", "temp:" + tempDir.getAbsolutePath());
+            req.addOption("-o", outputName);
+        } else {
+            req.addOption("-o", new File(outDir, outputName).getAbsolutePath());
+        }
+    }
+
     private YoutubeDLRequest buildVideoRequest(DownloadJob job, PlaylistEntry entry,
                                                String fmt, String container,
                                                File outDir) {
@@ -3031,6 +3061,12 @@ public class MainActivity extends AppCompatActivity {
         req.addOption("--progress");
         req.addOption("--newline");
         req.addOption("--merge-output-format", container);
+        String formatSort = QualityOptions.formatSortForContainer(container);
+        if (formatSort != null) {
+            req.addOption("-S", formatSort);
+        }
+        req.addOption("--postprocessor-args",
+                "Merger+ffmpeg_o:-threads 0 -max_muxing_queue_size 4096");
         req.addOption("--write-info-json");
         req.addOption("-f", fmt);
         if (job.embedMeta) req.addOption("--embed-metadata");
@@ -3042,8 +3078,7 @@ public class MainActivity extends AppCompatActivity {
             req.addOption("--convert-subs", "srt");
             if (job.embedSubs) req.addOption("--embed-subs");
         }
-        req.addOption("-o", new File(outDir,
-                outputPattern(job, entry, null)).getAbsolutePath());
+        configureOutputPaths(req, outDir, outputPattern(job, entry, null));
         if (job.playlist) {
             req.addOption("--download-archive",
                     archiveFile(outDir).getAbsolutePath());
@@ -3069,8 +3104,7 @@ public class MainActivity extends AppCompatActivity {
         req.addOption("--write-info-json");
         if (job.embedMeta) req.addOption("--embed-metadata");
         if (job.embedThumb) req.addOption("--embed-thumbnail");
-        req.addOption("-o", new File(outDir,
-                outputPattern(job, entry, lang)).getAbsolutePath());
+        configureOutputPaths(req, outDir, outputPattern(job, entry, lang));
         if (job.playlist) {
             req.addOption("--download-archive",
                     archiveFile(outDir).getAbsolutePath());
@@ -3093,7 +3127,7 @@ public class MainActivity extends AppCompatActivity {
             final float p = progress == null ? 0f : progress;
             final String l = line == null ? "" : line;
             publishProgress(p, job, itemNo, itemLabel);
-            handleDownloadLine(l, p);
+            handleDownloadLine(l, p, job, itemNo);
             return Unit.INSTANCE;
         };
 
@@ -3122,9 +3156,8 @@ public class MainActivity extends AppCompatActivity {
      */
     private void publishProgress(float raw, DownloadJob job, int itemNo,
                                  String itemLabel) {
-        if (job.pauseRequested || job.cancelRequested) return;
+        if (job.pauseRequested || job.cancelRequested || raw < 0f) return;
         int item = (int) Math.floor(raw);
-        if (item < 0) item = 0;
         if (item > 100) item = 100;
         int queued = job.entries.size();
         if (job.imageAudio && job.imageAudioUrl != null
@@ -3155,15 +3188,49 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /** Maps yt-dlp post-processor log prefixes to a user-visible stage label. */
+    private static String postProcessStage(String line) {
+        if (line.startsWith("[Merger]")) return "Merging…";
+        if (line.startsWith("[ExtractAudio]")) return "Converting audio…";
+        if (line.startsWith("[Metadata]")
+                || line.startsWith("[EmbedThumbnail]")
+                || line.startsWith("[EmbedSubtitle]")) {
+            return "Finalizing…";
+        }
+        if (line.startsWith("[MoveFiles]")) return "Saving…";
+        return null;
+    }
+
     /**
      * Detailed lines go to the log. yt-dlp emits many progress lines per second,
      * so only every 5% milestone is kept; status, warnings and errors are kept
      * in full.
      */
-    private void handleDownloadLine(String line, float progress) {
+    private void handleDownloadLine(String line, float progress,
+                                    DownloadJob job, int itemNo) {
         if (line == null) return;
         String trimmed = line.trim();
         if (trimmed.isEmpty()) return;
+
+        String stage = postProcessStage(trimmed);
+        if (stage != null && !job.pauseRequested && !job.cancelRequested
+                && !isFinishing() && !isDestroyed()) {
+            int queued = job.entries.size();
+            if (job.imageAudio && job.imageAudioUrl != null
+                    && !job.imageAudioUrl.trim().isEmpty()) {
+                queued++;
+            }
+            final int total = Math.max(1, queued);
+            uiHandler.post(() -> {
+                if (activeJob != job) return;
+                statusText.setText(stage);
+                DownloadRecord record = findRecord(job.recordId);
+                if (record != null) {
+                    DownloadNotifier.showProcessing(
+                            this, record.title, stage, itemNo, total);
+                }
+            });
+        }
 
         if (PROGRESS_LINE.matcher(trimmed).find()) {
             int percent = (int) Math.floor(progress);
