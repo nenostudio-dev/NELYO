@@ -135,7 +135,9 @@ public class MainActivity extends AppCompatActivity {
     /** Progress is pushed to the UI at most this often (except at 100%). */
     private static final long PROGRESS_UI_MS = 200;
     private static final Pattern PROGRESS_LINE =
-            Pattern.compile("^\\[download]\\s+\\d+(?:\\.\\d+)?%");
+            Pattern.compile("^\\[download]\\s+(\\d+(?:\\.\\d+)?)%");
+    private static final Pattern ARIA_PROGRESS_LINE =
+            Pattern.compile("\\[#[0-9a-fA-F]+\\s+[^\\]]*\\((\\d+(?:\\.\\d+)?)%\\)");
 
     // Audio selection modes must match @array/audio_modes
     private static final int AUDIO_AUTO = 0;
@@ -3124,8 +3126,8 @@ public class MainActivity extends AppCompatActivity {
 
         Function3<Float, Long, String, Unit> callback = (progress, eta, line) -> {
             if (job.pauseRequested || job.cancelRequested) return Unit.INSTANCE;
-            final float p = progress == null ? 0f : progress;
             final String l = line == null ? "" : line;
+            final float p = extractProgress(l, progress == null ? -1f : progress);
             publishProgress(p, job, itemNo, itemLabel);
             handleDownloadLine(l, p, job, itemNo);
             return Unit.INSTANCE;
@@ -3148,6 +3150,34 @@ public class MainActivity extends AppCompatActivity {
         } finally {
             if (myProcessId.equals(processId)) processId = null;
         }
+    }
+
+    /**
+     * Extracts download percentage from yt-dlp or aria2c output when
+     * youtubedl-android's built-in parser returns a negative sentinel (e.g.
+     * fragment downloads, approximate sizes, or aria2c readout lines).
+     */
+    private static float extractProgress(String line, float reported) {
+        if (reported >= 0f) return reported;
+        if (line == null || line.isEmpty()) return -1f;
+        String trimmed = line.trim();
+        Matcher m = PROGRESS_LINE.matcher(trimmed);
+        if (m.find()) {
+            try {
+                return Float.parseFloat(m.group(1));
+            } catch (NumberFormatException ignored) {
+                return -1f;
+            }
+        }
+        Matcher aria = ARIA_PROGRESS_LINE.matcher(trimmed);
+        if (aria.find()) {
+            try {
+                return Float.parseFloat(aria.group(1));
+            } catch (NumberFormatException ignored) {
+                return -1f;
+            }
+        }
+        return -1f;
     }
 
     /**
@@ -3226,16 +3256,22 @@ public class MainActivity extends AppCompatActivity {
                 statusText.setText(stage);
                 DownloadRecord record = findRecord(job.recordId);
                 if (record != null) {
+                    record.stage = stage;
+                    updateRecordView(record);
                     DownloadNotifier.showProcessing(
                             this, record.title, stage, itemNo, total);
                 }
             });
         }
 
-        if (PROGRESS_LINE.matcher(trimmed).find()) {
+        if (PROGRESS_LINE.matcher(trimmed).find()
+                || ARIA_PROGRESS_LINE.matcher(trimmed).find()) {
             int percent = (int) Math.floor(progress);
             if (percent < 0) percent = 0;
             if (percent > 100) percent = 100;
+            if (percent < 5 && loggedProgressBucket > 2) {
+                loggedProgressBucket = -1;
+            }
             int bucket = percent / 5;
             if (bucket <= loggedProgressBucket) return;
             loggedProgressBucket = bucket;
@@ -4163,7 +4199,15 @@ public class MainActivity extends AppCompatActivity {
 
         title.setText(record.title == null || record.title.isEmpty()
                 ? record.url : record.title);
-        status.setText(record.status);
+        String statusLabel = record.status;
+        if (DownloadRecord.STATUS_DOWNLOADING.equals(record.status)) {
+            statusLabel = record.stage != null && !record.stage.isEmpty()
+                    ? record.stage
+                    : record.status + " · " + record.progress + "%";
+        } else if (DownloadRecord.STATUS_PAUSED.equals(record.status) && record.progress > 0) {
+            statusLabel = record.status + " · " + record.progress + "%";
+        }
+        status.setText(statusLabel);
         String metaText = record.type + "  •  " + record.quality;
         if (record.itemCount > 1) {
             metaText += "  •  " + record.itemsDone + "/" + record.itemCount;
@@ -4209,6 +4253,7 @@ public class MainActivity extends AppCompatActivity {
         record.itemsDone = Math.max(0, itemNo - 1);
         record.itemProgress = 0;
         record.itemLabel = label;
+        record.stage = null;
         record.status = DownloadRecord.STATUS_DOWNLOADING;
         updateRecordView(record);
         DownloadNotifier.showProgress(this, record.title, record.progress, itemNo, total, label);
@@ -4218,6 +4263,7 @@ public class MainActivity extends AppCompatActivity {
         DownloadRecord record = findRecord(activeDownloadId);
         if (record == null) return;
         record.status = status;
+        record.stage = null;
         if (DownloadRecord.STATUS_STARTING.equals(status)) {
             record.itemProgress = 0;
         }
@@ -4233,6 +4279,7 @@ public class MainActivity extends AppCompatActivity {
         record.itemIndex = itemNo;
         record.itemCount = total;
         record.itemsDone = Math.max(0, itemNo - 1);
+        record.stage = null;
         if (itemLabel != null && !itemLabel.isEmpty()) record.itemLabel = itemLabel;
         if (DownloadRecord.STATUS_STARTING.equals(record.status)
                 || DownloadRecord.STATUS_PAUSING.equals(record.status)) {
@@ -4249,6 +4296,7 @@ public class MainActivity extends AppCompatActivity {
         DownloadRecord record = findRecord(job.recordId);
         if (record != null) {
             record.status = status;
+            record.stage = null;
             record.failedItems = job.failedItems;
             record.retryJob = job.failedEntries.isEmpty() && !job.audioFailed
                     ? null : job;
