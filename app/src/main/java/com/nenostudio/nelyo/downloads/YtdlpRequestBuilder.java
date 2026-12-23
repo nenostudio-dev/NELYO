@@ -84,10 +84,12 @@ public final class YtdlpRequestBuilder {
         if (useAria) {
             req.addOption("--downloader", "libaria2c.so");
             req.addOption("--downloader-args",
-                    "aria2c:-c --continue=true -x 16 -s 16 -k 1M --min-split-size=1M"
+                    "aria2c:-c --continue=true --always-resume=true"
+                            + " --auto-save-interval=1 --allow-piece-length-change=true"
+                            + " -x 16 -s 16 -k 1M --min-split-size=1M"
                             + " --file-allocation=none"
                             + " --optimize-concurrent-downloads=true"
-                            + " --disk-cache=32M");
+                            + " --disk-cache=4M");
         } else {
             req.addOption("--http-chunk-size", "10M");
         }

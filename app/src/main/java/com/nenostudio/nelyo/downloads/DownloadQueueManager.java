@@ -268,7 +268,14 @@ public final class DownloadQueueManager {
         job.cancelRequested = false;
         job.finished = false;
         job.running = false;
-        host.onLog("Resuming saved download (" + record.progress + "%): " + record.title);
+        long partialBytes = partialDirBytes(host.getContext(), record.id);
+        if (partialBytes > 0) {
+            host.onLog(String.format(Locale.US,
+                    "Resuming saved download (%d%% · %.1f MB already on disk): %s",
+                    record.progress, partialBytes / (1024.0 * 1024.0), record.title));
+        } else {
+            host.onLog("Resuming saved download (" + record.progress + "%): " + record.title);
+        }
         if (activeJob == null) {
             launch(job);
         } else {
@@ -281,6 +288,18 @@ public final class DownloadQueueManager {
             host.onToast("Queued to resume (#" + queue.size() + ")");
             host.onQueueChanged();
         }
+    }
+
+    private static long partialDirBytes(Context context, String recordId) {
+        if (context == null || recordId == null || recordId.isEmpty()) return 0L;
+        File dir = new File(new File(context.getFilesDir(), "ytdlp-partial"), recordId);
+        File[] files = dir.listFiles();
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File f : files) {
+            if (f != null && f.isFile()) total += f.length();
+        }
+        return total;
     }
 
     /** Cancels an active, queued, or saved paused record cleanly. */
@@ -605,8 +624,17 @@ public final class DownloadQueueManager {
         }
         final int safeSubCount = Math.max(1, subCount);
         final int safeSubIndex = Math.max(0, Math.min(subIndex, safeSubCount - 1));
+        int resumeFloor = 0;
+        if (safeSubCount <= 1) {
+            DownloadRecord rec = host.findRecord(job.recordId);
+            if (rec != null && rec.itemIndex == itemNo && rec.itemProgress > 0) {
+                resumeFloor = rec.itemProgress;
+            } else if (rec != null && !job.playlist && rec.progress > 0) {
+                resumeFloor = rec.progress;
+            }
+        }
         final DownloadProgressTracker tracker =
-                new DownloadProgressTracker(audioOnly, expectedStreams);
+                new DownloadProgressTracker(audioOnly, expectedStreams, resumeFloor);
 
         Function3<Float, Long, String, Unit> callback = (progress, eta, line) -> {
             if (job.pauseRequested || job.cancelRequested) return Unit.INSTANCE;

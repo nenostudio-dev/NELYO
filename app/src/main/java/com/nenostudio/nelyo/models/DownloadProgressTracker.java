@@ -75,8 +75,13 @@ public final class DownloadProgressTracker {
     }
 
     public DownloadProgressTracker(boolean audioOnly, int expectedStreams) {
+        this(audioOnly, expectedStreams, 0);
+    }
+
+    public DownloadProgressTracker(boolean audioOnly, int expectedStreams, int initialPercent) {
         this.audioOnly = audioOnly;
         this.streamCount = Math.max(1, expectedStreams);
+        this.maxPercent = Math.max(0, Math.min(95, initialPercent));
     }
 
     /** Feeds one stdout line and youtubedl-android's reported float progress. */

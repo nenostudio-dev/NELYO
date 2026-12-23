@@ -2459,10 +2459,11 @@ public class MainActivity extends AppCompatActivity {
     private void updateActiveRecordItem(int itemNo, int total, String label) {
         DownloadRecord record = findRecord(activeDownloadId());
         if (record == null) return;
+        boolean sameItem = record.itemIndex == itemNo;
         record.itemIndex = itemNo;
         record.itemCount = total;
         record.itemsDone = Math.max(0, itemNo - 1);
-        record.itemProgress = 0;
+        if (!sameItem) record.itemProgress = 0;
         record.itemLabel = label;
         record.stage = null;
         record.detail = null;
