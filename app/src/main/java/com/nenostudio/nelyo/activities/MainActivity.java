@@ -10,6 +10,7 @@ import com.nenostudio.nelyo.extractors.ScanErrorFormatter;
 import com.nenostudio.nelyo.cookies.CookieNormalizer;
 import com.nenostudio.nelyo.cookies.CookieStore;
 import com.nenostudio.nelyo.playlists.PlaylistSession;
+import com.nenostudio.nelyo.downloads.DownloadQueueManager;
 import com.nenostudio.nelyo.downloads.DownloadStore;
 import com.nenostudio.nelyo.downloads.PhotoDownloader;
 import com.nenostudio.nelyo.downloads.YtdlpRequestBuilder;
@@ -197,10 +198,7 @@ public class MainActivity extends AppCompatActivity {
     private View playlistCard;
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
-    /** Dedicated sequential worker for queued download jobs so scans never block on downloads. */
-    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
-    /** FIFO queue of pending download jobs (accessed on main thread). */
-    private final java.util.ArrayDeque<DownloadJob> downloadQueue = new java.util.ArrayDeque<>();
+    private DownloadQueueManager queueManager;
     private final List<AudioTrack> tracks = new ArrayList<>();
     /** Selectable entries of the scanned playlist (empty for a single video). */
     private final List<PlaylistEntry> playlistEntries = new ArrayList<>();
@@ -212,9 +210,13 @@ public class MainActivity extends AppCompatActivity {
     private final Map<String, View> downloadViews = new LinkedHashMap<>();
     private final StringBuilder logBuilder = new StringBuilder();
     private ArrayAdapter<String> trackAdapter;
-    /** Record id of the download currently running, or null. */
-    private String activeDownloadId = null;
-    private DownloadJob activeJob = null;
+    private DownloadJob activeJob() {
+        return queueManager == null ? null : queueManager.activeJob();
+    }
+
+    private String activeDownloadId() {
+        return queueManager == null ? null : queueManager.activeDownloadId();
+    }
     private int currentTab = R.id.nav_home;
     private String scannedTitle = null;
     private boolean scannedIsPlaylist = false;
@@ -237,11 +239,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean logFlushScheduled = false;
     private final Runnable flushLogTask = this::flushLog;
 
-    private volatile int lastProgressPercent = -1;
-    private volatile int lastItemPercent = -1;
-    private volatile long lastProgressUiAt = 0;
-    private volatile String lastProgressStage = null;
-    private volatile String processId = null;
+
     private volatile String cookiesPath = null;
     private final CookieNormalizer cookieNormalizer = new CookieNormalizer();
     private volatile boolean scanning = false;
@@ -271,6 +269,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         setContentView(R.layout.activity_main);
+        queueManager = createDownloadQueueManager();
 
         urlInput = findViewById(R.id.urlInput);
         cookiesInput = findViewById(R.id.cookiesInput);
@@ -550,71 +549,24 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (!startupFailed) {
-            persistResumableState(false);
+        if (!startupFailed && queueManager != null) {
+            queueManager.persistResumableState(false);
         }
     }
 
     @Override
     protected void onDestroy() {
-        DownloadJob job = activeJob;
-        if (job != null) {
-            // Pause rather than cancel so partial files stay on disk and the
-            // download can be resumed from the exact byte offset on next launch.
-            job.pauseRequested = true;
-            String id = processId;
-            if (id != null) {
-                try {
-                    YoutubeDL.getInstance().destroyProcessById(id);
-                } catch (Throwable ignored) { }
+        if (queueManager != null) {
+            if (queueManager.hasActiveJob()) {
+                DownloadNotifier.cancel(this);
             }
-            DownloadNotifier.cancel(this);
+            if (!startupFailed) {
+                queueManager.shutdown();
+            }
         }
-        if (!startupFailed) {
-            persistResumableState(true);
-        }
-        downloadQueue.clear();
         executor.shutdownNow();
-        downloadExecutor.shutdownNow();
         uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
-    }
-
-    /**
-     * Synchronously snapshots active and queued jobs into DownloadStore so
-     * partial downloads survive background kills or closing the app.
-     */
-    private void persistResumableState(boolean markPaused) {
-        boolean changed = false;
-        DownloadJob job = activeJob;
-        if (job != null && !job.finished && !job.cancelRequested) {
-            DownloadRecord rec = findRecord(job.recordId);
-            if (rec != null) {
-                rec.jobJson = jobToJson(job);
-                if (markPaused && rec.active()) {
-                    rec.status = DownloadRecord.STATUS_PAUSED;
-                    rec.stage = null;
-                    rec.detail = null;
-                }
-                changed = true;
-            }
-        }
-        for (DownloadJob queued : downloadQueue) {
-            if (queued == null || queued.finished || queued.cancelRequested) continue;
-            DownloadRecord rec = findRecord(queued.recordId);
-            if (rec != null) {
-                rec.jobJson = jobToJson(queued);
-                if (markPaused && rec.active()) {
-                    rec.status = DownloadRecord.STATUS_PAUSED;
-                    rec.stage = null;
-                    rec.detail = null;
-                }
-                changed = true;
-            }
-        }
-        if (changed) {
-            DownloadStore.saveNow(this, downloadRecords);
-        }
     }
 
     // ------------------------------------------------------------------
@@ -942,7 +894,7 @@ public class MainActivity extends AppCompatActivity {
             scanStatus.setText(detectPlaylists
                     ? "Scanning link… reading videos, formats and languages"
                     : "Scanning link… reading formats and languages");
-            if (activeJob == null) statusText.setText("Scanning link...");
+            if (activeJob() == null) statusText.setText("Scanning link...");
             appendLog("Scanning link: " + url);
             scannedUrl = null;
             scannedTitle = null;
@@ -1009,7 +961,7 @@ public class MainActivity extends AppCompatActivity {
                     scanProgress.setVisibility(View.GONE);
                     scanStatus.setVisibility(View.VISIBLE);
                     scanStatus.setText(friendly);
-                    if (activeJob == null) {
+                    if (activeJob() == null) {
                         statusText.setText(noVideo ? "No video found" : "Scan failed");
                     }
                     appendLog("SCAN ERROR: " + msg);
@@ -1163,7 +1115,7 @@ public class MainActivity extends AppCompatActivity {
         resultsCard.setVisibility(View.VISIBLE);
         scanProgress.setVisibility(View.GONE);
         scanStatus.setVisibility(View.GONE);
-        if (activeJob == null) statusText.setText("Ready");
+        if (activeJob() == null) statusText.setText("Ready");
         updateDownloadActionLabel();
         if (result.imageOnly) {
             appendLog("Scan complete: " + result.title + " | " + result.imageCount
@@ -1286,7 +1238,7 @@ public class MainActivity extends AppCompatActivity {
     private void updateDownloadActionLabel() {
         if (downloadBtn == null) return;
         final boolean canQueue = ready && !scanning && !updating;
-        final boolean queueing = activeJob != null;
+        final boolean queueing = activeJob() != null;
         final String verb = queueing ? "Queue" : "Download";
         List<String> inputUrls = urlInput == null
                 ? Collections.emptyList()
@@ -1688,600 +1640,105 @@ public class MainActivity extends AppCompatActivity {
         enqueueJob(job, record, true);
     }
 
-    /**
-     * Adds a download job to the FIFO queue. Starts immediately if idle,
-     * otherwise keeps it queued in the Downloads tab until the active job ends.
-     */
-    private void enqueueJob(DownloadJob job, DownloadRecord record, boolean announceQueue) {
-        record.jobJson = jobToJson(job);
-        addDownloadRecord(record);
-        if (activeJob == null) {
-            launchJob(job);
-        } else {
-            downloadQueue.addLast(job);
-            int pos = downloadQueue.size();
-            appendLog("Queued (" + detectPlatform(job.sourceUrl) + "): " + record.title
-                    + " · position #" + pos);
-            if (announceQueue) {
-                toast("Added to queue (#" + pos + ")");
+    private DownloadQueueManager createDownloadQueueManager() {
+        return new DownloadQueueManager(new DownloadQueueManager.Host() {
+            @Override public Context getContext() { return MainActivity.this; }
+            @Override public File resolveOutputDir(String url, String mediaType) { return ensureOut(url, mediaType); }
+            @Override public String preparedCookiesPath() { return MainActivity.this.preparedCookiesPath(); }
+            @Override public boolean hasCookiesConfigured() { return cookiesPath != null && !cookiesPath.isEmpty(); }
+            @Override public boolean isEngineReady() { return ready; }
+            @Override public boolean isUpdating() { return updating; }
+            @Override public boolean isDestroyed() { return MainActivity.this.isFinishing() || MainActivity.this.isDestroyed(); }
+            @Override public DownloadRecord findRecord(String id) { return MainActivity.this.findRecord(id); }
+            @Override public void addRecord(DownloadRecord record) { addDownloadRecord(record); }
+            @Override public void updateRecordView(DownloadRecord record) { MainActivity.this.updateRecordView(record); }
+            @Override public void saveRecords(boolean sync) {
+                if (sync) DownloadStore.saveNow(MainActivity.this, downloadRecords);
+                else DownloadStore.save(MainActivity.this, downloadRecords);
             }
-            refreshBusyUi();
-        }
-    }
-
-    /** Starts a single job on the dedicated sequential download executor. */
-    private void launchJob(DownloadJob job) {
-        DownloadRecord record = findRecord(job.recordId);
-        activeDownloadId = job.recordId;
-        activeJob = job;
-        int initialProgress = 0;
-        if (record != null) {
-            initialProgress = Math.max(0, Math.min(99, record.progress));
-            record.status = DownloadRecord.STATUS_STARTING;
-            record.stage = null;
-            record.detail = initialProgress > 0 ? "Resuming from " + initialProgress + "%…" : null;
-            record.jobJson = jobToJson(job);
-            updateRecordView(record);
-            DownloadStore.save(this, downloadRecords);
-            if (initialProgress > 0) {
-                DownloadNotifier.showProgress(this, record.title, initialProgress,
-                        Math.max(1, record.itemIndex), Math.max(1, record.itemCount),
-                        "Resuming…");
-            } else {
-                DownloadNotifier.showStarting(this, record.title, record.itemLabel);
-            }
-        }
-        refreshBusyUi();
-        progressBar.setProgress(initialProgress);
-        lastProgressPercent = -1;
-        lastItemPercent = -1;
-        lastProgressUiAt = 0;
-        lastProgressStage = null;
-        statusText.setText(initialProgress > 0 ? "Resuming…" : "0%");
-        pauseBtn.setText("Pause");
-
-        if (job.imageAudioOnly) {
-            appendLog("Starting audio download · 1 original sound");
-        } else {
-            appendLog("Starting " + job.mediaType.toLowerCase(Locale.ROOT)
-                    + " download (" + detectPlatform(job.sourceUrl) + ")"
-                    + (job.playlist
-                    ? " · " + job.entries.size()
-                    + ("Photo".equals(job.mediaType) ? " photo(s)" : " video(s)")
-                    + (job.imageAudio ? " + original sound" : "") : ""));
-        }
-        List<String> custom = splitArgs(job.customArgs);
-        if (!custom.isEmpty()) {
-            appendLog("Custom arguments: " + String.join(" ", custom));
-        }
-
-        downloadExecutor.execute(() -> runJob(job));
-    }
-
-    /** Launches the next queued job if no job is currently active. */
-    private void startNextQueuedJob() {
-        if (activeJob != null) return;
-        while (!downloadQueue.isEmpty()) {
-            DownloadJob next = downloadQueue.pollFirst();
-            if (next != null && !next.cancelRequested && !next.finished) {
-                launchJob(next);
-                return;
-            }
-        }
-    }
-
-    /** Runs one snapshot of the queue. Safe to call again after a pause. */
-    private void runJob(DownloadJob job) {
-        job.running = true;
-        job.paused = false;
-        boolean failed = false;
-        String failure = null;
-        try {
-            boolean audio = job.imageAudio && job.imageAudioUrl != null
-                    && !job.imageAudioUrl.trim().isEmpty();
-            int photoCount = job.entries.size();
-            int total = photoCount + (audio ? 1 : 0);
-            File baseDir = ensureOut(job.sourceUrl, job.mediaType);
-            File outDir = job.playlist
-                    ? new File(baseDir, safeName(job.playlistTitle)) : baseDir;
-            if (!isWritableDir(outDir)) {
-                File ext = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                File altBase = ext == null ? null : new File(ext, "NELYO"
-                        + File.separator + platformFolder(job.sourceUrl)
-                        + File.separator + job.mediaType);
-                File alt = altBase == null ? null : job.playlist
-                        ? new File(altBase, safeName(job.playlistTitle)) : altBase;
-                if (alt == null || !isWritableDir(alt)) {
-                    throw new IOException("Could not create " + outDir.getAbsolutePath());
-                }
-                appendLog("Folder is read-only — saving to " + alt);
-                outDir = alt;
-            }
-            if (job.imageAudioOnly) {
-                appendLog("Audio queue: 1 original sound → " + outDir);
-            } else if (job.playlist) {
-                boolean photosOnly = "Photo".equals(job.mediaType);
-                appendLog((photosOnly ? "Photo queue: " : "Playlist queue: ") + total
-                        + (photosOnly ? " item(s) → " : " video(s) → ") + outDir);
-            }
-            for (int i = job.itemsDone; i < total; i++) {
-                if (job.cancelRequested || job.pauseRequested) break;
-                if (i < photoCount) {
-                    PlaylistEntry entry = job.entries.get(i);
-                    final int itemNo = i + 1;
-                    final String label = job.playlist
-                            ? "Item " + itemNo + "/" + total + " · " + entry.title
-                            : entry.title;
-                    runOnUiThread(() -> updateActiveRecordItem(itemNo, total, label));
-                    appendLog(job.playlist
-                            ? "Queue item " + itemNo + "/" + total + ": " + entry.title
-                            : "Downloading: " + entry.title);
-                    try {
-                        downloadEntry(job, entry, itemNo, outDir);
-                        if (job.pauseRequested || job.cancelRequested) break;
-                        job.itemsDone = i + 1;
-                    } catch (Throwable e) {
-                        if (job.pauseRequested || job.cancelRequested) break;
-                        String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-                        job.failedItems++;
-                        job.failedEntries.add(entry);
-                        appendLog("ITEM FAILED " + itemNo + "/" + total + ": "
-                                + entry.title + " — " + msg);
-                        if (!job.playlist) throw e;
-                        job.itemsDone = i + 1;
+            @Override public void onJobStarted(DownloadJob job, DownloadRecord record, int initialProgress) {
+                if (record != null) {
+                    if (initialProgress > 0) {
+                        DownloadNotifier.showProgress(MainActivity.this, record.title, initialProgress,
+                                Math.max(1, record.itemIndex), Math.max(1, record.itemCount), "Resuming…");
+                    } else {
+                        DownloadNotifier.showStarting(MainActivity.this, record.title, record.itemLabel);
                     }
-                    continue;
                 }
-
-                // The optional original sound is the final queue item.
-                final int itemNo = i + 1;
-                final String audioTitle = job.imageAudioTitle == null
-                        || job.imageAudioTitle.trim().isEmpty()
-                        ? "Original sound" : job.imageAudioTitle.trim();
-                final String label = job.playlist
-                        ? "Item " + itemNo + "/" + total + " · " + audioTitle
-                        : audioTitle;
-                runOnUiThread(() -> updateActiveRecordItem(itemNo, total, label));
-                appendLog(job.playlist
-                        ? "Queue item " + itemNo + "/" + total + ": photo audio"
-                        : "Downloading photo audio");
-                try {
-                    downloadPhotoAudio(job, itemNo, outDir);
-                    if (job.pauseRequested || job.cancelRequested) break;
-                    job.itemsDone = i + 1;
-                } catch (Throwable e) {
-                    if (job.pauseRequested || job.cancelRequested) break;
-                    String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-                    job.failedItems++;
-                    job.audioFailed = true;
-                    appendLog("ITEM FAILED " + itemNo + "/" + total
-                            + ": photo audio — " + msg);
-                    job.itemsDone = i + 1;
+                progressBar.setProgress(initialProgress);
+                statusText.setText(initialProgress > 0 ? "Resuming…" : "0%");
+                pauseBtn.setText("Pause");
+            }
+            @Override public void onItemStarted(int itemNo, int total, String label) {
+                updateActiveRecordItem(itemNo, total, label);
+            }
+            @Override public void onProgress(DownloadJob job, int overall, int itemPercent, int itemNo,
+                                             int total, String itemLabel, String stage, String detail) {
+                progressBar.setProgress(overall);
+                statusText.setText(stage != null ? stage : (overall + "%"));
+                updateActiveRecordProgress(overall, itemPercent, itemNo, total, itemLabel, stage, detail);
+            }
+            @Override public void onPausing(DownloadJob job) {
+                pauseBtn.setEnabled(false);
+                cancelBtn.setEnabled(true);
+                statusText.setText("Pausing…");
+                updateActiveRecordStatus(DownloadRecord.STATUS_PAUSING);
+            }
+            @Override public void onPaused(DownloadJob job, DownloadRecord record) {
+                statusText.setText("Paused");
+                pauseBtn.setText("Resume");
+                pauseBtn.setEnabled(true);
+                cancelBtn.setEnabled(true);
+                updateActiveRecordStatus(DownloadRecord.STATUS_PAUSED);
+                if (record != null) {
+                    DownloadNotifier.showPaused(MainActivity.this, record.title, record.progress,
+                            record.itemIndex, record.itemCount);
                 }
             }
-        } catch (Throwable e) {
-            if (!job.pauseRequested && !job.cancelRequested) {
-                failed = true;
-                failure = e.getMessage() == null ? e.toString() : e.getMessage();
-                appendLog("ERROR: " + failure);
-            }
-        } finally {
-            job.running = false;
-        }
-
-        if (job.pauseRequested && !job.cancelRequested) {
-            runOnUiThread(() -> markPaused(job));
-            return;
-        }
-        if (job.cancelRequested) {
-            runOnUiThread(() -> finishJob(job, DownloadRecord.STATUS_CANCELLED));
-            return;
-        }
-        if (failed && !job.playlist) {
-            final String msg = failure;
-            runOnUiThread(() -> finishJob(job, DownloadRecord.STATUS_FAILED));
-            if (msg != null && detectPlatform(job.sourceUrl).equals("Instagram")
-                    && (cookiesPath == null || cookiesPath.isEmpty())) {
-                appendLog("TIP: Instagram often needs a cookies.txt file — use 'Pick'.");
-            }
-            return;
-        }
-        if (job.failedItems > 0) {
-            appendLog("Playlist finished with " + job.failedItems + " failed item(s).");
-        } else {
-            appendLog("All tasks finished.");
-        }
-        runOnUiThread(() -> finishJob(job, DownloadRecord.STATUS_COMPLETED));
-    }
-
-    private void downloadEntry(DownloadJob job, PlaylistEntry entry, int itemNo,
-                               File outDir) throws Exception {
-        if (entry.image) {
-            downloadPhotoEntry(job, entry, itemNo, outDir);
-            return;
-        }
-        if ("Audio".equals(job.mediaType)) {
-            if (job.allTracks && job.tracks.size() > 1) {
-                int trackCount = job.tracks.size();
-                appendLog("Downloading " + trackCount + " separate audio files");
-                for (int t = 0; t < trackCount; t++) {
-                    AudioTrack track = job.tracks.get(t);
-                    if (job.pauseRequested || job.cancelRequested) return;
-                    String resolved = QualityOptions.resolveAudioQuality(
-                            job.audioQuality, track.abr, job.maxAudioKbps);
-                    YoutubeDLRequest req = buildAudioRequest(job, entry, track.fid,
-                            resolved, outDir, track.lang);
-                    appendLog("Audio track: " + languageLabel(track.lang)
-                            + " (" + resolved + ")");
-                    executeWithProgress(req, job, itemNo,
-                            entry.title + " · " + languageLabel(track.lang),
-                            true, 1, t, trackCount);
+            @Override public void onResuming(DownloadJob job, DownloadRecord record) {
+                statusText.setText("Resuming…");
+                pauseBtn.setText("Pause");
+                pauseBtn.setEnabled(true);
+                cancelBtn.setEnabled(true);
+                updateActiveRecordStatus(DownloadRecord.STATUS_STARTING);
+                if (record != null) {
+                    if (record.progress > 0) {
+                        DownloadNotifier.showProgress(MainActivity.this, record.title, record.progress,
+                                Math.max(1, record.itemIndex), Math.max(1, record.itemCount), record.itemLabel);
+                    } else {
+                        DownloadNotifier.showStarting(MainActivity.this, record.title, "Resuming download…");
+                    }
                 }
-            } else {
-                AudioTrack chosen = job.chosen;
-                // "bestaudio/best" falls back to a muxed stream on sites like
-                // XVideos that expose no audio-only format; -x then extracts
-                // the sound. A bare "bestaudio" would fail there.
-                String fid = chosen == null ? "bestaudio/best" : chosen.fid;
-                double abr = chosen == null ? 0 : chosen.abr;
-                String resolved = QualityOptions.resolveAudioQuality(
-                        job.audioQuality, abr, job.maxAudioKbps);
-                appendLog("Audio quality target: " + resolved);
-                executeWithProgress(buildAudioRequest(job, entry, fid, resolved, outDir,
-                        chosen == null ? null : chosen.lang), job, itemNo, entry.title,
-                        true, 1, 0, 1);
             }
-            return;
-        }
-
-        List<String> fids = null;
-        String container = job.container;
-        if (job.allTracks && job.tracks.size() > 1) {
-            fids = new ArrayList<>();
-            for (AudioTrack track : job.tracks) fids.add(track.fid);
-            container = "mkv";
-            appendLog("Multi-audio: muxing " + fids.size() + " tracks into MKV");
-        } else if (job.chosen != null) {
-            fids = Collections.singletonList(job.chosen.fid);
-            appendLog("Using audio track: " + languageLabel(job.chosen.lang));
-        }
-
-        String fmt = buildFormat(job.height, fids);
-        int expectedStreams = fids != null ? 1 + fids.size() : 2;
-        appendLog("Format: " + fmt + "  |  container: " + container
-                + "  |  quality: " + (job.height == null ? "best" : job.height + "p"));
-        executeWithProgress(buildVideoRequest(job, entry, fmt, container, outDir),
-                job, itemNo, entry.title, false, expectedStreams, 0, 1);
-    }
-
-    private void downloadPhotoEntry(DownloadJob job, PlaylistEntry entry, int itemNo,
-                                    File outDir) throws Exception {
-        PhotoDownloader.downloadPhoto(job, entry, outDir, new PhotoDownloader.Callback() {
-            @Override
-            public void onProgress(float percent, String label, boolean urgent) {
-                publishProgress(percent, job, itemNo, label, null, "", urgent);
+            @Override public void onFinished(DownloadJob job, String status, boolean hasMoreQueued) {
+                finishJobUi(job, status, hasMoreQueued);
             }
-            @Override
-            public void onLog(String message) {
-                appendLog(message);
-            }
+            @Override public void onQueueChanged() { refreshBusyUi(); }
+            @Override public void onLog(String message) { appendLog(message); }
+            @Override public void onToast(String message) { toast(message); }
+            @Override public void runOnMain(Runnable r) { uiHandler.post(r); }
+            @Override public java.util.concurrent.Executor backgroundExecutor() { return executor; }
         });
     }
 
-    private void downloadPhotoAudio(DownloadJob job, int itemNo, File outDir)
-            throws Exception {
-        PhotoDownloader.downloadPhotoAudio(job, outDir, new PhotoDownloader.Callback() {
-            @Override
-            public void onProgress(float percent, String label, boolean urgent) {
-                publishProgress(percent, job, itemNo, label, null, "", urgent);
-            }
-            @Override
-            public void onLog(String message) {
-                appendLog(message);
-            }
-        });
-    }
-
-    private void cleanupJobTempDir(String recordId) {
-        YtdlpRequestBuilder.cleanupPartialDir(this, recordId, executor);
-    }
-
-    private YoutubeDLRequest buildVideoRequest(DownloadJob job, PlaylistEntry entry,
-                                               String fmt, String container,
-                                               File outDir) {
-        return YtdlpRequestBuilder.buildVideoRequest(this, job, entry, fmt, container,
-                outDir, preparedCookiesPath(), this::appendLog);
-    }
-
-    private YoutubeDLRequest buildAudioRequest(DownloadJob job, PlaylistEntry entry,
-                                               String fid, String quality,
-                                               File outDir, String lang) {
-        return YtdlpRequestBuilder.buildAudioRequest(this, job, entry, fid, quality,
-                outDir, lang, preparedCookiesPath(), this::appendLog);
-    }
-
-    private void executeWithProgress(YoutubeDLRequest req, DownloadJob job,
-                                     int itemNo, String itemLabel,
-                                     boolean audioOnly, int expectedStreams,
-                                     int subIndex, int subCount) throws Exception {
-        final String myProcessId = "dl-" + UUID.randomUUID().toString();
-        processId = myProcessId;
-        if (subIndex == 0) {
-            lastProgressPercent = -1;
-            lastItemPercent = -1;
-            lastProgressUiAt = 0;
-            lastProgressStage = null;
-        }
-        final int safeSubCount = Math.max(1, subCount);
-        final int safeSubIndex = Math.max(0, Math.min(subIndex, safeSubCount - 1));
-        final DownloadProgressTracker tracker =
-                new DownloadProgressTracker(audioOnly, expectedStreams);
-
-        Function3<Float, Long, String, Unit> callback = (progress, eta, line) -> {
-            if (job.pauseRequested || job.cancelRequested) return Unit.INSTANCE;
-            final String l = line == null ? "" : line;
-            final float reported = progress == null ? -1f : progress;
-            DownloadProgressTracker.Update u = tracker.onLine(l, reported);
-            if (u.shouldLog) {
-                String trimmed = l.trim();
-                if (!trimmed.isEmpty()) appendLog(trimmed);
-            }
-            if (u.percent >= 0) {
-                float scaled = safeSubCount <= 1
-                        ? u.percent
-                        : (float) (((safeSubIndex + u.percent / 100.0) * 100.0) / safeSubCount);
-                publishProgress(scaled, job, itemNo, itemLabel, u.stage, u.detail, u.urgent);
-            }
-            return Unit.INSTANCE;
-        };
-
-        try {
-            YoutubeDLResponse resp = YoutubeDL.getInstance().execute(req, myProcessId, callback);
-            if (resp != null && !job.pauseRequested && !job.cancelRequested) {
-                if (resp.getExitCode() != 0) {
-                    appendLog("yt-dlp exited with code " + resp.getExitCode());
-                }
-                String err = resp.getErr();
-                if (err != null && !err.trim().isEmpty()) {
-                    appendLog(err);
-                }
-                if (resp.getExitCode() == 0) {
-                    float donePercent = safeSubCount <= 1
-                            ? 100f
-                            : (float) (((safeSubIndex + 1.0) * 100.0) / safeSubCount);
-                    publishProgress(donePercent, job, itemNo, itemLabel, null, "", true);
-                    appendLog("Item completed.");
-                }
-            }
-        } finally {
-            if (myProcessId.equals(processId)) processId = null;
-        }
-    }
-
-    /** Convenience overload for photo / photo-audio HTTP downloads. */
-    private void publishProgress(float raw, DownloadJob job, int itemNo,
-                                 String itemLabel) {
-        publishProgress(raw, job, itemNo, itemLabel, null, "", raw >= 100f);
-    }
-
-    /**
-     * Overall percentage across the whole playlist, plus the current item's
-     * percentage, stage, and live speed/ETA detail. Pushed to the UI at most
-     * five times per second unless urgent (stage change or 100%).
-     */
-    private void publishProgress(float raw, DownloadJob job, int itemNo,
-                                 String itemLabel, String stage, String detail,
-                                 boolean urgent) {
-        if (job.pauseRequested || job.cancelRequested || job.finished || raw < 0f) return;
-        int item = (int) Math.floor(raw);
-        if (item > 100) item = 100;
-        int queued = job.entries.size();
-        if (job.imageAudio && job.imageAudioUrl != null
-                && !job.imageAudioUrl.trim().isEmpty()) {
-            queued++;
-        }
-        final int total = Math.max(1, queued);
-        final int overall = total <= 1 ? item : (int) Math.round(
-                ((itemNo - 1) + item / 100.0) * 100.0 / total);
-
-        long now = SystemClock.elapsedRealtime();
-        boolean stageChanged = stage == null
-                ? lastProgressStage != null
-                : !stage.equals(lastProgressStage);
-        if (!urgent && !stageChanged
-                && overall == lastProgressPercent
-                && item == lastItemPercent
-                && now - lastProgressUiAt < PROGRESS_UI_MS * 2) {
-            return;
-        }
-        if (!urgent && !stageChanged && overall < 100 && item < 100
-                && now - lastProgressUiAt < PROGRESS_UI_MS) {
-            return;
-        }
-        lastProgressPercent = overall;
-        lastItemPercent = item;
-        lastProgressUiAt = now;
-        lastProgressStage = stage;
-
-        final int shownOverall = overall;
-        final int shownItem = item;
-        final String shownStage = stage;
-        final String shownDetail = detail == null ? "" : detail;
-        if (isFinishing() || isDestroyed()) return;
-        uiHandler.post(() -> {
-            if (activeJob != job || job.pauseRequested || job.cancelRequested || job.finished) {
-                return;
-            }
-            progressBar.setProgress(shownOverall);
-            statusText.setText(shownStage != null ? shownStage : (shownOverall + "%"));
-            updateActiveRecordProgress(shownOverall, shownItem, itemNo, total,
-                    itemLabel, shownStage, shownDetail);
-        });
+    private void enqueueJob(DownloadJob job, DownloadRecord record, boolean announceQueue) {
+        queueManager.enqueue(job, record, announceQueue);
     }
 
     private void pauseResumeDownload() {
-        DownloadJob job = activeJob;
-        if (job == null) {
-            toast("No active download");
-            return;
-        }
-        if (job.paused) {
-            resumeJob(job);
-        } else if (job.pauseRequested) {
-            toast("Pausing…");
-        } else {
-            pauseJob(job);
-        }
-    }
-
-    private void pauseJob(DownloadJob job) {
-        job.pauseRequested = true;
-        pauseBtn.setEnabled(false);
-        cancelBtn.setEnabled(true);
-        statusText.setText("Pausing…");
-        updateActiveRecordStatus(DownloadRecord.STATUS_PAUSING);
-        appendLog("Pause requested — partial files are kept for resume.");
-        String id = processId;
-        if (id != null) YoutubeDL.getInstance().destroyProcessById(id);
-    }
-
-    private void resumeJob(DownloadJob job) {
-        job.paused = false;
-        job.pauseRequested = false;
-        job.cancelRequested = false;
-        job.finished = false;
-        lastProgressPercent = -1;
-        lastItemPercent = -1;
-        lastProgressUiAt = 0;
-        lastProgressStage = null;
-        statusText.setText("Resuming…");
-        pauseBtn.setText("Pause");
-        pauseBtn.setEnabled(true);
-        cancelBtn.setEnabled(true);
-        updateActiveRecordStatus(DownloadRecord.STATUS_STARTING);
-        DownloadRecord activeRecord = findRecord(job.recordId);
-        if (activeRecord != null) {
-            if (activeRecord.progress > 0) {
-                DownloadNotifier.showProgress(this, activeRecord.title, activeRecord.progress,
-                        Math.max(1, activeRecord.itemIndex), Math.max(1, activeRecord.itemCount),
-                        activeRecord.itemLabel);
-            } else {
-                DownloadNotifier.showStarting(this, activeRecord.title, "Resuming download…");
-            }
-        }
-        appendLog("Resuming playlist queue at item " + (job.itemsDone + 1) + ".");
-        downloadExecutor.execute(() -> runJob(job));
-    }
-
-    private void markPaused(DownloadJob job) {
-        if (job.cancelRequested || job.finished) return;
-        job.paused = true;
-        job.running = false;
-        if (activeJob != job) return;
-        statusText.setText("Paused");
-        pauseBtn.setText("Resume");
-        pauseBtn.setEnabled(true);
-        cancelBtn.setEnabled(true);
-        updateActiveRecordStatus(DownloadRecord.STATUS_PAUSED);
-        DownloadRecord pausedRecord = findRecord(job.recordId);
-        if (pausedRecord != null) {
-            pausedRecord.jobJson = jobToJson(job);
-            DownloadNotifier.showPaused(this, pausedRecord.title, pausedRecord.progress,
-                    pausedRecord.itemIndex, pausedRecord.itemCount);
-        }
-        appendLog("Download paused. Tap Resume to continue from the partial file.");
-        DownloadStore.save(this, downloadRecords);
+        queueManager.pauseResume();
     }
 
     private void cancelDownload() {
-        DownloadJob job = activeJob;
-        if (job == null) return;
-        job.cancelRequested = true;
-        job.pauseRequested = false;
-        appendLog("Cancel requested");
-        String id = processId;
-        if (id != null) YoutubeDL.getInstance().destroyProcessById(id);
-        finishJob(job, DownloadRecord.STATUS_CANCELLED);
+        queueManager.cancelActive();
     }
 
-    /** Resumes a paused download whose job snapshot was saved across app restart. */
     private void resumeSavedRecord(DownloadRecord record) {
-        if (record == null) return;
-        if (!ready) {
-            toast("Engine is still starting — try again in a moment");
-            return;
-        }
-        if (updating) {
-            toast("Wait for yt-dlp update to finish");
-            return;
-        }
-        DownloadJob job = jobFromJson(record.jobJson);
-        if (job == null) {
-            toast("Could not restore saved download");
-            record.status = DownloadRecord.STATUS_FAILED;
-            record.jobJson = null;
-            updateRecordView(record);
-            DownloadStore.save(this, downloadRecords);
-            return;
-        }
-        job.recordId = record.id;
-        job.paused = false;
-        job.pauseRequested = false;
-        job.cancelRequested = false;
-        job.finished = false;
-        job.running = false;
-        appendLog("Resuming saved download (" + record.progress + "%): " + record.title);
-        if (activeJob == null) {
-            launchJob(job);
-        } else {
-            record.status = DownloadRecord.STATUS_QUEUED;
-            record.stage = null;
-            record.detail = record.progress > 0 ? "Will resume from " + record.progress + "%" : null;
-            downloadQueue.addLast(job);
-            updateRecordView(record);
-            DownloadStore.save(this, downloadRecords);
-            toast("Queued to resume (#" + downloadQueue.size() + ")");
-            refreshBusyUi();
-        }
+        queueManager.resumeSaved(record);
     }
 
-    /** Cancels a queued or saved paused job without interrupting the active download. */
     private void cancelRecord(DownloadRecord record) {
-        if (record == null) return;
-        if (record.id.equals(activeDownloadId)) {
-            cancelDownload();
-            return;
-        }
-        if (DownloadRecord.STATUS_QUEUED.equals(record.status) || record.paused()) {
-            java.util.Iterator<DownloadJob> it = downloadQueue.iterator();
-            while (it.hasNext()) {
-                DownloadJob q = it.next();
-                if (record.id.equals(q.recordId)) {
-                    q.cancelRequested = true;
-                    q.finished = true;
-                    it.remove();
-                    break;
-                }
-            }
-            cleanupJobTempDir(record.id);
-            record.status = DownloadRecord.STATUS_CANCELLED;
-            record.stage = null;
-            record.detail = null;
-            record.jobJson = null;
-            record.itemLabel = "Cancelled";
-            updateRecordView(record);
-            DownloadStore.save(this, downloadRecords);
-            appendLog("Cancelled: " + record.title);
-            refreshBusyUi();
-        }
-    }
-
-    private static String jobToJson(DownloadJob job) {
-        return job == null ? null : job.toJsonString();
-    }
-
-    private static DownloadJob jobFromJson(String raw) {
-        return DownloadJob.fromJsonString(raw);
+        queueManager.cancelRecord(record);
     }
 
     // ------------------------------------------------------------------
@@ -2354,7 +1811,7 @@ public class MainActivity extends AppCompatActivity {
     // ------------------------------------------------------------------
 
     private void updateYtdlp() {
-        if (scanning || updating || activeJob != null || !downloadQueue.isEmpty()) {
+        if (scanning || updating || activeJob() != null || (queueManager != null && queueManager.hasPendingQueue())) {
             toast("Wait for downloads and scans to finish before updating yt-dlp");
             return;
         }
@@ -2812,7 +2269,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void syncActiveDownloadNotification() {
-        DownloadJob job = activeJob;
+        DownloadJob job = activeJob();
         if (job == null || job.finished) return;
         DownloadRecord record = findRecord(job.recordId);
         if (record == null) return;
@@ -2912,7 +2369,7 @@ public class MainActivity extends AppCompatActivity {
         copy.setOnClickListener(v -> copyToClipboard(record.url));
         retry.setOnClickListener(v -> retryFailed(record));
         pause.setOnClickListener(v -> {
-            if (record.id.equals(activeDownloadId)) {
+            if (record.id.equals(activeDownloadId())) {
                 pauseResumeDownload();
             } else if (record.canResumeSaved()) {
                 resumeSavedRecord(record);
@@ -3000,7 +2457,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateActiveRecordItem(int itemNo, int total, String label) {
-        DownloadRecord record = findRecord(activeDownloadId);
+        DownloadRecord record = findRecord(activeDownloadId());
         if (record == null) return;
         record.itemIndex = itemNo;
         record.itemCount = total;
@@ -3010,8 +2467,9 @@ public class MainActivity extends AppCompatActivity {
         record.stage = null;
         record.detail = null;
         record.status = DownloadRecord.STATUS_DOWNLOADING;
-        if (activeJob != null && record.id.equals(activeJob.recordId)) {
-            record.jobJson = jobToJson(activeJob);
+        DownloadJob cur = activeJob();
+        if (cur != null && record.id.equals(cur.recordId)) {
+            record.jobJson = cur.toJsonString();
         }
         updateRecordView(record);
         DownloadStore.save(this, downloadRecords);
@@ -3019,7 +2477,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateActiveRecordStatus(String status) {
-        DownloadRecord record = findRecord(activeDownloadId);
+        DownloadRecord record = findRecord(activeDownloadId());
         if (record == null) return;
         record.status = status;
         record.stage = null;
@@ -3033,7 +2491,7 @@ public class MainActivity extends AppCompatActivity {
     private void updateActiveRecordProgress(int percent, int itemPercent, int itemNo,
                                             int total, String itemLabel,
                                             String stage, String detail) {
-        DownloadRecord record = findRecord(activeDownloadId);
+        DownloadRecord record = findRecord(activeDownloadId());
         if (record == null) return;
         if (DownloadRecord.STATUS_PAUSING.equals(record.status)
                 || DownloadRecord.STATUS_PAUSED.equals(record.status)) {
@@ -3068,14 +2526,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Finalizes the active record exactly once and starts the next queued job. */
-    private void finishJob(DownloadJob job, String status) {
-        if (job == null || job.finished) return;
-        job.finished = true;
-        if (DownloadRecord.STATUS_COMPLETED.equals(status)
-                || DownloadRecord.STATUS_CANCELLED.equals(status)) {
-            cleanupJobTempDir(job.recordId);
-        }
+    /** Updates history row, status label, and notifications when a job finishes. */
+    private void finishJobUi(DownloadJob job, String status, boolean hasMoreQueued) {
         DownloadRecord record = findRecord(job.recordId);
         if (record != null) {
             record.status = status;
@@ -3085,7 +2537,7 @@ public class MainActivity extends AppCompatActivity {
                     || DownloadRecord.STATUS_CANCELLED.equals(status)) {
                 record.jobJson = null;
             } else {
-                record.jobJson = jobToJson(job);
+                record.jobJson = job.toJsonString();
             }
             record.failedItems = job.failedItems;
             record.retryJob = job.failedEntries.isEmpty() && !job.audioFailed
@@ -3105,17 +2557,10 @@ public class MainActivity extends AppCompatActivity {
                 record.itemLabel = DownloadRecord.STATUS_CANCELLED.equals(status)
                         ? "Cancelled" : "Stopped after an error";
             }
+            updateRecordView(record);
         }
-        if (activeJob == job) {
-            activeJob = null;
-            activeDownloadId = null;
-        }
-        // The retry button is only shown while no other job is active, so the
-        // row must be re-bound after clearing activeJob.
-        if (record != null) updateRecordView(record);
         DownloadStore.save(this, downloadRecords);
 
-        boolean hasMoreQueued = !downloadQueue.isEmpty();
         if (!hasMoreQueued) {
             if (DownloadRecord.STATUS_COMPLETED.equals(status)) {
                 progressBar.setProgress(100);
@@ -3133,8 +2578,6 @@ public class MainActivity extends AppCompatActivity {
                         record != null ? record.title : job.playlistTitle);
             }
         }
-        refreshBusyUi();
-        startNextQueuedJob();
     }
 
     /** Re-queues only the entries that failed in an earlier batch. */
@@ -3206,7 +2649,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void clearDownloadHistory() {
-        if (activeDownloadId != null || !downloadQueue.isEmpty()) {
+        if (activeDownloadId() != null || (queueManager != null && queueManager.hasPendingQueue())) {
             toast("Cancel active and queued downloads first");
             return;
         }
@@ -3269,18 +2712,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshBusyUi() {
-        busy = scanning || updating || activeJob != null;
+        busy = scanning || updating || activeJob() != null;
         runOnUiThread(() -> {
             final boolean canScan = ready && !scanning && !updating;
-            final boolean hasJob = activeJob != null;
+            final boolean hasJob = activeJob() != null;
             final boolean canUpdate = ready && !scanning && !updating
-                    && !hasJob && downloadQueue.isEmpty();
+                    && !hasJob && (queueManager == null || !queueManager.hasPendingQueue());
             scanBtn.setEnabled(canScan);
             updateBtn.setEnabled(canUpdate);
             updateDownloadActionLabel();
             cancelBtn.setEnabled(hasJob);
             pauseBtn.setEnabled(hasJob);
-            pauseBtn.setText(activeJob != null && activeJob.paused ? "Resume" : "Pause");
+            pauseBtn.setText(activeJob() != null && queueManager.isPaused() ? "Resume" : "Pause");
             if (themeSpin != null) themeSpin.setEnabled(canUpdate);
             if (dynamicColorSwitch != null) {
                 dynamicColorSwitch.setEnabled(canUpdate && Build.VERSION.SDK_INT >= 31);
