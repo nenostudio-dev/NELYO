@@ -137,9 +137,9 @@ public final class DownloadNotifier {
         lastPostedItem = itemIndex;
 
         String safeTitle = safeTitle(title);
+        String detail = itemLabel == null ? "" : itemLabel.trim();
         String text;
         if (itemCount > 1 && itemIndex > 0) {
-            String detail = itemLabel == null ? "" : itemLabel.trim();
             if (!detail.isEmpty() && detail.startsWith("Item ")) {
                 text = String.format(Locale.US, "%d%% · %s", clamped, detail);
             } else if (!detail.isEmpty()) {
@@ -149,6 +149,8 @@ public final class DownloadNotifier {
                 text = String.format(Locale.US, "Item %d/%d · %d%%",
                         itemIndex, itemCount, clamped);
             }
+        } else if (!detail.isEmpty()) {
+            text = String.format(Locale.US, "Downloading · %d%% · %s", clamped, detail);
         } else {
             text = String.format(Locale.US, "Downloading · %d%%", clamped);
         }
@@ -160,9 +162,9 @@ public final class DownloadNotifier {
                 .setAutoCancel(false));
     }
 
-    /** Shows an indeterminate status notification during merging/post-processing. */
+    /** Shows a status notification during merging/post-processing. */
     public static void showProcessing(Context context, String title, String stage,
-                                      int itemIndex, int itemCount) {
+                                      int percent, int itemIndex, int itemCount) {
         if (!canPost(context)) {
             cancel(context);
             return;
@@ -171,12 +173,13 @@ public final class DownloadNotifier {
         String safeTitle = safeTitle(title);
         String label = (stage == null || stage.trim().isEmpty())
                 ? "Merging…" : stage.trim();
+        int clamped = Math.max(0, Math.min(100, percent));
         String text = itemCount > 1 && itemIndex > 0
                 ? String.format(Locale.US, "Item %d/%d · %s", itemIndex, itemCount, label)
                 : label;
         post(context, baseBuilder(context, safeTitle, text)
                 .setSubText(label)
-                .setProgress(100, 100, true)
+                .setProgress(100, clamped, clamped <= 0 || clamped >= 100)
                 .setOngoing(true)
                 .setAutoCancel(false));
     }

@@ -36,6 +36,8 @@ public class DownloadRecord {
     public int failedItems;
     /** Transient live post-processing stage label (e.g. "Merging…"); never persisted. */
     public String stage;
+    /** Transient live progress detail (e.g. "Video · 1.9MiB/s · ETA 1m38s"); never persisted. */
+    public String detail;
     /** In-memory snapshot used by "Retry failed"; never persisted. */
     public com.nenostudio.nelyo.activities.MainActivity.DownloadJob retryJob; // transient in-memory retry snapshot
 

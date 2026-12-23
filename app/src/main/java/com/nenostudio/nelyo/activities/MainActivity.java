@@ -10,6 +10,7 @@ import com.nenostudio.nelyo.downloads.DownloadStore;
 import com.nenostudio.nelyo.managers.SetupManager;
 import com.nenostudio.nelyo.models.QualityOptions;
 import com.nenostudio.nelyo.models.PlaylistEntry;
+import com.nenostudio.nelyo.models.DownloadProgressTracker;
 import com.nenostudio.nelyo.models.DownloadRecord;
 import com.nenostudio.nelyo.notifications.DownloadNotifier;
 import com.nenostudio.nelyo.App;
@@ -132,12 +133,8 @@ public class MainActivity extends AppCompatActivity {
     /** Frames of log text are flushed at most this often, off the download threads. */
     private static final long LOG_FLUSH_MS = 400;
     private static final int LOG_MAX_CHARS = 48000;
-    /** Progress is pushed to the UI at most this often (except at 100%). */
+    /** Progress is pushed to the UI at most this often (except urgent stage/100% updates). */
     private static final long PROGRESS_UI_MS = 200;
-    private static final Pattern PROGRESS_LINE =
-            Pattern.compile("^\\[download]\\s+(\\d+(?:\\.\\d+)?)%");
-    private static final Pattern ARIA_PROGRESS_LINE =
-            Pattern.compile("\\[#[0-9a-fA-F]+\\s+[^\\]]*\\((\\d+(?:\\.\\d+)?)%\\)");
 
     // Audio selection modes must match @array/audio_modes
     private static final int AUDIO_AUTO = 0;
@@ -229,7 +226,7 @@ public class MainActivity extends AppCompatActivity {
     private volatile int lastProgressPercent = -1;
     private volatile int lastItemPercent = -1;
     private volatile long lastProgressUiAt = 0;
-    private volatile int loggedProgressBucket = -1;
+    private volatile String lastProgressStage = null;
     private volatile String processId = null;
     private volatile String cookiesPath = null;
     private String lastNormalizedCookies = null;
@@ -2564,7 +2561,7 @@ public class MainActivity extends AppCompatActivity {
         lastProgressPercent = -1;
         lastItemPercent = -1;
         lastProgressUiAt = 0;
-        loggedProgressBucket = -1;
+        lastProgressStage = null;
         statusText.setText("0%");
         pauseBtn.setText("Pause");
         if (audioOnlyPost) {
@@ -2715,8 +2712,10 @@ public class MainActivity extends AppCompatActivity {
         }
         if ("Audio".equals(job.mediaType)) {
             if (job.allTracks && job.tracks.size() > 1) {
-                appendLog("Downloading " + job.tracks.size() + " separate audio files");
-                for (Track track : job.tracks) {
+                int trackCount = job.tracks.size();
+                appendLog("Downloading " + trackCount + " separate audio files");
+                for (int t = 0; t < trackCount; t++) {
+                    Track track = job.tracks.get(t);
                     if (job.pauseRequested || job.cancelRequested) return;
                     String resolved = QualityOptions.resolveAudioQuality(
                             job.audioQuality, track.abr, job.maxAudioKbps);
@@ -2725,7 +2724,8 @@ public class MainActivity extends AppCompatActivity {
                     appendLog("Audio track: " + languageLabel(track.lang)
                             + " (" + resolved + ")");
                     executeWithProgress(req, job, itemNo,
-                            entry.title + " · " + languageLabel(track.lang));
+                            entry.title + " · " + languageLabel(track.lang),
+                            true, 1, t, trackCount);
                 }
             } else {
                 Track chosen = job.chosen;
@@ -2738,7 +2738,8 @@ public class MainActivity extends AppCompatActivity {
                         job.audioQuality, abr, job.maxAudioKbps);
                 appendLog("Audio quality target: " + resolved);
                 executeWithProgress(buildAudioRequest(job, entry, fid, resolved, outDir,
-                        chosen == null ? null : chosen.lang), job, itemNo, entry.title);
+                        chosen == null ? null : chosen.lang), job, itemNo, entry.title,
+                        true, 1, 0, 1);
             }
             return;
         }
@@ -2756,10 +2757,11 @@ public class MainActivity extends AppCompatActivity {
         }
 
         String fmt = buildFormat(job.height, fids);
+        int expectedStreams = fids != null ? 1 + fids.size() : 2;
         appendLog("Format: " + fmt + "  |  container: " + container
                 + "  |  quality: " + (job.height == null ? "best" : job.height + "p"));
         executeWithProgress(buildVideoRequest(job, entry, fmt, container, outDir),
-                job, itemNo, entry.title);
+                job, itemNo, entry.title, false, expectedStreams, 0, 1);
     }
 
     /**
@@ -2826,6 +2828,7 @@ public class MainActivity extends AppCompatActivity {
             }
             File saved = savePhoto(part, target, imageUrl, contentType);
             completed = true;
+            publishProgress(100f, job, itemNo, entry.title, null, "", true);
             appendLog("Saved photo: " + saved.getAbsolutePath()
                     + (entry.sizeBytes > 0 ? " · " + entry.sizeLabel() : ""));
         } finally {
@@ -2914,6 +2917,7 @@ public class MainActivity extends AppCompatActivity {
                 part.delete();
             }
             completed = true;
+            publishProgress(100f, job, itemNo, title, null, "", true);
             appendLog("Saved photo audio: " + target.getAbsolutePath());
         } finally {
             if (conn != null) conn.disconnect();
@@ -3139,20 +3143,37 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void executeWithProgress(YoutubeDLRequest req, DownloadJob job,
-                                     int itemNo, String itemLabel) throws Exception {
+                                     int itemNo, String itemLabel,
+                                     boolean audioOnly, int expectedStreams,
+                                     int subIndex, int subCount) throws Exception {
         final String myProcessId = "dl-" + UUID.randomUUID().toString();
         processId = myProcessId;
-        lastProgressPercent = -1;
-        lastItemPercent = -1;
-        lastProgressUiAt = 0;
-        loggedProgressBucket = -1;
+        if (subIndex == 0) {
+            lastProgressPercent = -1;
+            lastItemPercent = -1;
+            lastProgressUiAt = 0;
+            lastProgressStage = null;
+        }
+        final int safeSubCount = Math.max(1, subCount);
+        final int safeSubIndex = Math.max(0, Math.min(subIndex, safeSubCount - 1));
+        final DownloadProgressTracker tracker =
+                new DownloadProgressTracker(audioOnly, expectedStreams);
 
         Function3<Float, Long, String, Unit> callback = (progress, eta, line) -> {
             if (job.pauseRequested || job.cancelRequested) return Unit.INSTANCE;
             final String l = line == null ? "" : line;
-            final float p = extractProgress(l, progress == null ? -1f : progress);
-            publishProgress(p, job, itemNo, itemLabel);
-            handleDownloadLine(l, p, job, itemNo);
+            final float reported = progress == null ? -1f : progress;
+            DownloadProgressTracker.Update u = tracker.onLine(l, reported);
+            if (u.shouldLog) {
+                String trimmed = l.trim();
+                if (!trimmed.isEmpty()) appendLog(trimmed);
+            }
+            if (u.percent >= 0) {
+                float scaled = safeSubCount <= 1
+                        ? u.percent
+                        : (float) (((safeSubIndex + u.percent / 100.0) * 100.0) / safeSubCount);
+                publishProgress(scaled, job, itemNo, itemLabel, u.stage, u.detail, u.urgent);
+            }
             return Unit.INSTANCE;
         };
 
@@ -3167,6 +3188,10 @@ public class MainActivity extends AppCompatActivity {
                     appendLog(err);
                 }
                 if (resp.getExitCode() == 0) {
+                    float donePercent = safeSubCount <= 1
+                            ? 100f
+                            : (float) (((safeSubIndex + 1.0) * 100.0) / safeSubCount);
+                    publishProgress(donePercent, job, itemNo, itemLabel, null, "", true);
                     appendLog("Item completed.");
                 }
             }
@@ -3175,41 +3200,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * Extracts download percentage from yt-dlp or aria2c output when
-     * youtubedl-android's built-in parser returns a negative sentinel (e.g.
-     * fragment downloads, approximate sizes, or aria2c readout lines).
-     */
-    private static float extractProgress(String line, float reported) {
-        if (reported >= 0f) return reported;
-        if (line == null || line.isEmpty()) return -1f;
-        String trimmed = line.trim();
-        Matcher m = PROGRESS_LINE.matcher(trimmed);
-        if (m.find()) {
-            try {
-                return Float.parseFloat(m.group(1));
-            } catch (NumberFormatException ignored) {
-                return -1f;
-            }
-        }
-        Matcher aria = ARIA_PROGRESS_LINE.matcher(trimmed);
-        if (aria.find()) {
-            try {
-                return Float.parseFloat(aria.group(1));
-            } catch (NumberFormatException ignored) {
-                return -1f;
-            }
-        }
-        return -1f;
+    /** Convenience overload for photo / photo-audio HTTP downloads. */
+    private void publishProgress(float raw, DownloadJob job, int itemNo,
+                                 String itemLabel) {
+        publishProgress(raw, job, itemNo, itemLabel, null, "", raw >= 100f);
     }
 
     /**
      * Overall percentage across the whole playlist, plus the current item's
-     * percentage. Pushed to the UI at most five times per second.
+     * percentage, stage, and live speed/ETA detail. Pushed to the UI at most
+     * five times per second unless urgent (stage change or 100%).
      */
     private void publishProgress(float raw, DownloadJob job, int itemNo,
-                                 String itemLabel) {
-        if (job.pauseRequested || job.cancelRequested || raw < 0f) return;
+                                 String itemLabel, String stage, String detail,
+                                 boolean urgent) {
+        if (job.pauseRequested || job.cancelRequested || job.finished || raw < 0f) return;
         int item = (int) Math.floor(raw);
         if (item > 100) item = 100;
         int queued = job.entries.size();
@@ -3222,84 +3227,38 @@ public class MainActivity extends AppCompatActivity {
                 ((itemNo - 1) + item / 100.0) * 100.0 / total);
 
         long now = SystemClock.elapsedRealtime();
-        if (overall == lastProgressPercent && item == lastItemPercent) return;
-        if (overall < 100 && item < 100 && now - lastProgressUiAt < PROGRESS_UI_MS) {
+        boolean stageChanged = stage == null
+                ? lastProgressStage != null
+                : !stage.equals(lastProgressStage);
+        if (!urgent && !stageChanged
+                && overall == lastProgressPercent
+                && item == lastItemPercent
+                && now - lastProgressUiAt < PROGRESS_UI_MS * 2) {
+            return;
+        }
+        if (!urgent && !stageChanged && overall < 100 && item < 100
+                && now - lastProgressUiAt < PROGRESS_UI_MS) {
             return;
         }
         lastProgressPercent = overall;
         lastItemPercent = item;
         lastProgressUiAt = now;
+        lastProgressStage = stage;
 
         final int shownOverall = overall;
         final int shownItem = item;
+        final String shownStage = stage;
+        final String shownDetail = detail == null ? "" : detail;
         if (isFinishing() || isDestroyed()) return;
         uiHandler.post(() -> {
-            if (activeJob != job) return;
+            if (activeJob != job || job.pauseRequested || job.cancelRequested || job.finished) {
+                return;
+            }
             progressBar.setProgress(shownOverall);
-            statusText.setText(shownOverall + "%");
-            updateActiveRecordProgress(shownOverall, shownItem, itemNo, total, itemLabel);
+            statusText.setText(shownStage != null ? shownStage : (shownOverall + "%"));
+            updateActiveRecordProgress(shownOverall, shownItem, itemNo, total,
+                    itemLabel, shownStage, shownDetail);
         });
-    }
-
-    /** Maps yt-dlp post-processor log prefixes to a user-visible stage label. */
-    private static String postProcessStage(String line) {
-        if (line.startsWith("[Merger]")) return "Merging…";
-        if (line.startsWith("[ExtractAudio]")) return "Converting audio…";
-        if (line.startsWith("[Metadata]")
-                || line.startsWith("[EmbedThumbnail]")
-                || line.startsWith("[EmbedSubtitle]")) {
-            return "Finalizing…";
-        }
-        if (line.startsWith("[MoveFiles]")) return "Saving…";
-        return null;
-    }
-
-    /**
-     * Detailed lines go to the log. yt-dlp emits many progress lines per second,
-     * so only every 5% milestone is kept; status, warnings and errors are kept
-     * in full.
-     */
-    private void handleDownloadLine(String line, float progress,
-                                    DownloadJob job, int itemNo) {
-        if (line == null) return;
-        String trimmed = line.trim();
-        if (trimmed.isEmpty()) return;
-
-        String stage = postProcessStage(trimmed);
-        if (stage != null && !job.pauseRequested && !job.cancelRequested
-                && !isFinishing() && !isDestroyed()) {
-            int queued = job.entries.size();
-            if (job.imageAudio && job.imageAudioUrl != null
-                    && !job.imageAudioUrl.trim().isEmpty()) {
-                queued++;
-            }
-            final int total = Math.max(1, queued);
-            uiHandler.post(() -> {
-                if (activeJob != job) return;
-                statusText.setText(stage);
-                DownloadRecord record = findRecord(job.recordId);
-                if (record != null) {
-                    record.stage = stage;
-                    updateRecordView(record);
-                    DownloadNotifier.showProcessing(
-                            this, record.title, stage, itemNo, total);
-                }
-            });
-        }
-
-        if (PROGRESS_LINE.matcher(trimmed).find()
-                || ARIA_PROGRESS_LINE.matcher(trimmed).find()) {
-            int percent = (int) Math.floor(progress);
-            if (percent < 0) percent = 0;
-            if (percent > 100) percent = 100;
-            if (percent < 5 && loggedProgressBucket > 2) {
-                loggedProgressBucket = -1;
-            }
-            int bucket = percent / 5;
-            if (bucket <= loggedProgressBucket) return;
-            loggedProgressBucket = bucket;
-        }
-        appendLog(trimmed);
     }
 
     private void pauseResumeDownload() {
@@ -3336,6 +3295,7 @@ public class MainActivity extends AppCompatActivity {
         lastProgressPercent = -1;
         lastItemPercent = -1;
         lastProgressUiAt = 0;
+        lastProgressStage = null;
         statusText.setText("Resuming…");
         pauseBtn.setText("Pause");
         pauseBtn.setEnabled(true);
@@ -4240,13 +4200,18 @@ public class MainActivity extends AppCompatActivity {
         bar.setProgress(record.progress);
 
         boolean multi = record.itemCount > 1;
-        item.setVisibility(multi ? View.VISIBLE : View.GONE);
+        boolean hasDetail = record.active()
+                && record.detail != null && !record.detail.isEmpty();
+        item.setVisibility(multi || hasDetail ? View.VISIBLE : View.GONE);
         itemBar.setVisibility(multi ? View.VISIBLE : View.GONE);
         if (multi) {
-            item.setText(record.itemLabel == null || record.itemLabel.isEmpty()
+            String baseLabel = record.itemLabel == null || record.itemLabel.isEmpty()
                     ? "Item " + record.itemIndex + "/" + record.itemCount
-                    : record.itemLabel);
+                    : record.itemLabel;
+            item.setText(hasDetail ? baseLabel + " · " + record.detail : baseLabel);
             itemBar.setProgress(record.itemProgress);
+        } else if (hasDetail) {
+            item.setText(record.detail);
         }
 
         boolean active = record.active();
@@ -4277,6 +4242,7 @@ public class MainActivity extends AppCompatActivity {
         record.itemProgress = 0;
         record.itemLabel = label;
         record.stage = null;
+        record.detail = null;
         record.status = DownloadRecord.STATUS_DOWNLOADING;
         updateRecordView(record);
         DownloadNotifier.showProgress(this, record.title, record.progress, itemNo, total, label);
@@ -4287,6 +4253,7 @@ public class MainActivity extends AppCompatActivity {
         if (record == null) return;
         record.status = status;
         record.stage = null;
+        record.detail = null;
         if (DownloadRecord.STATUS_STARTING.equals(status)) {
             record.itemProgress = 0;
         }
@@ -4294,22 +4261,37 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateActiveRecordProgress(int percent, int itemPercent, int itemNo,
-                                            int total, String itemLabel) {
+                                            int total, String itemLabel,
+                                            String stage, String detail) {
         DownloadRecord record = findRecord(activeDownloadId);
         if (record == null) return;
+        if (DownloadRecord.STATUS_PAUSING.equals(record.status)
+                || DownloadRecord.STATUS_PAUSED.equals(record.status)) {
+            return;
+        }
         record.progress = percent;
         record.itemProgress = itemPercent;
         record.itemIndex = itemNo;
         record.itemCount = total;
         record.itemsDone = Math.max(0, itemNo - 1);
-        record.stage = null;
+        record.stage = stage;
+        record.detail = (detail == null || detail.isEmpty()) ? null : detail;
         if (itemLabel != null && !itemLabel.isEmpty()) record.itemLabel = itemLabel;
-        if (DownloadRecord.STATUS_STARTING.equals(record.status)
-                || DownloadRecord.STATUS_PAUSING.equals(record.status)) {
+        if (DownloadRecord.STATUS_STARTING.equals(record.status)) {
             record.status = DownloadRecord.STATUS_DOWNLOADING;
         }
         updateRecordView(record);
-        DownloadNotifier.showProgress(this, record.title, percent, itemNo, total, record.itemLabel);
+        if (stage != null) {
+            DownloadNotifier.showProcessing(
+                    this, record.title, stage, percent, itemNo, total);
+        } else {
+            String notifDetail = total > 1
+                    ? (record.detail != null && !record.detail.isEmpty()
+                    ? record.itemLabel + " · " + record.detail : record.itemLabel)
+                    : (record.detail != null ? record.detail : "");
+            DownloadNotifier.showProgress(
+                    this, record.title, percent, itemNo, total, notifDetail);
+        }
     }
 
     /** Finalizes the active record exactly once. */
@@ -4320,6 +4302,7 @@ public class MainActivity extends AppCompatActivity {
         if (record != null) {
             record.status = status;
             record.stage = null;
+            record.detail = null;
             record.failedItems = job.failedItems;
             record.retryJob = job.failedEntries.isEmpty() && !job.audioFailed
                     ? null : job;
@@ -4349,6 +4332,7 @@ public class MainActivity extends AppCompatActivity {
         DownloadStore.save(this, downloadRecords);
         setBusy(false);
         if (DownloadRecord.STATUS_COMPLETED.equals(status)) {
+            progressBar.setProgress(100);
             statusText.setText("100%");
             DownloadNotifier.showCompleted(this,
                     record != null ? record.title : job.playlistTitle,
@@ -4438,7 +4422,7 @@ public class MainActivity extends AppCompatActivity {
         lastProgressPercent = -1;
         lastItemPercent = -1;
         lastProgressUiAt = 0;
-        loggedProgressBucket = -1;
+        lastProgressStage = null;
         statusText.setText("0%");
         pauseBtn.setText("Pause");
         appendLog("Retrying " + retry.itemCount + " failed item(s).");
