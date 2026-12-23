@@ -1,314 +1,159 @@
-# NELYO — Android app
+# NELYO
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-55641C.svg)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--35)-55641C.svg)](#building-from-source)
+[![Java](https://img.shields.io/badge/Java-17-55641C.svg)](#building-from-source)
 
-Native Android front-end for the Python `yt.py` script you provided.
-It uses **[youtubedl-android](https://github.com/yausername/youtubedl-android)** (`0.18.1`),
-which runs **yt-dlp**, **ffmpeg** and **aria2c**.
-You do **not** run Python or a terminal — everything is done from the app UI.
+A fast, native Android media downloader powered by **yt-dlp**, **FFmpeg**, and **aria2c** via [youtubedl-android](https://github.com/yausername/youtubedl-android). Download videos, audio tracks, playlists, and full-resolution photo carousels from YouTube, TikTok, Instagram, Facebook, X/Twitter, Reddit, Pinterest, and any yt-dlp supported site—directly from a clean Material 3 interface.
 
-## Small APK + first-run setup
+---
 
-The APK no longer bundles the ~50 MB engine. On first launch a setup page downloads
-the parts once, with progress and permission/connection checks:
+## Key Features
 
-| Component | Size | Source |
-|---|---|---|
-| Python runtime (CPython) | ~14 MB | Maven Central (`youtubedl-android` AAR) |
-| FFmpeg | ~34 MB | Maven Central (`youtubedl-android` AAR) |
-| yt-dlp | ~3 MB | GitHub releases (latest stable) |
-| aria2c (downloader libraries) | ~4 MB | Maven Central (`youtubedl-android` AAR) |
+- **Multi-Platform Video, Audio & Photo Downloads** — Supports YouTube, TikTok (including `/photo/` slideshows + original sound), Instagram (videos, posts, carousels), Facebook, X/Twitter, Reddit, Pinterest, and any yt-dlp extractor (with generic extractor fallback).
+- **Fast Long-Video Merging** — Stages downloads and FFmpeg muxing in native internal storage (`ext4`/`f2fs`) to bypass Android FUSE overhead, prefers native container-matched streams (`mp4`/`m4a`, `webm`), and moves the finished file to `Download/NELYO/<Platform>/<Type>/` once.
+- **Multi-Platform Download Queue** — Scan new links and queue multiple videos from different platforms while another download is running, or paste multiple URLs at once.
+- **Persistent Pause & Resume Across Restarts** — Partial files (`.part` / `.aria2`) are stored in persistent app storage with 1-second `aria2c` control-file flushing and saved job snapshots, so closing or restarting the app lets you resume from the exact byte offset.
+- **Source-Aware Quality & Multi-Language Audio** — Quality chips show only resolutions reported by the source. Choose **Auto**, **Choose language** (e.g. Bangla, English, Hindi), or **All audio tracks** (muxed into MKV for video, or separate MP3s for audio).
+- **Subtitles, Metadata & Custom Arguments** — Download/embed SRT subtitles, embed metadata and cover art, and pass custom `yt-dlp` flags in Settings.
+- **Cookie Profiles** — Import, edit, and switch multiple Netscape `cookies.txt` profiles for login-gated or age-restricted sites, with automatic format normalization.
+- **Small APK + First-Run Setup** — Heavy runtimes are downloaded once on first launch instead of bloating the APK, with resumable setup, mirror fallback, and a built-in **Update yt-dlp** button.
+- **Silent Notifications & Custom Save Path** — Low-priority silent progress notifications (`IMPORTANCE_LOW`) and a configurable download directory.
 
-Total ~56 MB for arm64, ~50 MB for 32-bit ARM. The downloads are stored in the app's
-private `no_backup` folder, so no storage permission is required on Android 10+.
-On Android 9 and older the setup page offers the storage permission needed later for
-saving videos to `Download/`.
+---
 
-Downloads use HTTP range requests, so the app normally fetches only the current ABI's
-payload from the Maven AARs instead of the whole all-ABI archive (59 MB / 139 MB).
-If a mirror/proxy does not support range requests, the app falls back to downloading
-the full archive. After setup the app works offline; the network is only used for
-actual video downloads.
+## First-Run Runtime Setup
 
-Downloads are resilient to bad mobile connections:
+On first launch, NELYO downloads its internal engine once into private `no_backup` storage (~56 MB on `arm64-v8a`, ~50 MB on `armeabi-v7a`):
 
-- resumable `.part` files, so an interrupted download continues where it stopped;
-- up to 5 retries with backoff per file;
-- Maven Central mirror fallback (`repo1.maven.org` → `repo.maven.apache.org`);
-- GitHub API fallback for yt-dlp if the `latest/download` redirect fails;
-- a working yt-dlp from the previous installation is kept if GitHub is temporarily
-  unreachable;
-- staging + atomic swap, so a failed update never deletes the engine that is
-  already working (including aria2c, which is re-extracted automatically).
+| Component | Approx. Size | Source |
+|---|---:|---|
+| CPython runtime | ~14 MB | Maven Central (`youtubedl-android`) |
+| FFmpeg | ~34 MB | Maven Central (`youtubedl-android`) |
+| yt-dlp | ~3 MB | GitHub Releases (latest stable) |
+| aria2c libraries | ~4 MB | Maven Central (`youtubedl-android`) |
 
-## APKs
+> **Package ID:** `com.nenostudio.nelyo` · **Default Output:** `Download/NELYO/<Platform>/<Video|Audio|Photo>/`
 
-Built and ready to install (debug-signed, installable via `adb install` or side-load).
-Version **1.26.12(2)** (`versionCode 2612002`) ships **one universal APK** instead of separate
-lite/full builds: the aria2c downloader is now fetched during setup like the Python
-runtime, FFmpeg and yt-dlp. Installing over 1.12 adds only the ~4 MB aria2c payload
-instead of re-downloading the whole engine; installing 1.26.12(2) over 1.13 needs no engine
-download at all. It keeps the 1.12 playlist-archive fix
-(`PermissionError` on scoped storage), the warm-paper app-wide design, automatic
-first-run setup, audio-mode cleanup, theme/dynamic-colour fixes, cookie profiles, and
-adds a universal image gallery (TikTok slideshows, Instagram carousels, Pinterest,
-Facebook albums, X multi-photo posts, Reddit galleries and direct image links).
-TikTok `/photo/` links that yt-dlp reports as unsupported are read from the mobile
-image page; photo posts now offer **Photos** and **Audio only** modes, and the viewer
-adds cached previews, swipe navigation and a selectable filmstrip. Any site supported
-by yt-dlp works, including age-gated sites once a cookie profile is active. HLS
-sites such as XVideos now scan correctly even when their formats omit `vcodec`, so
-the quality list appears instead of “No video formats found!”.
+---
 
-| File | ABI | Size |
-|---|---|---|
-| `apks/NELYO.apk` | arm64-v8a + armeabi-v7a | ~11 MB |
-| `apks/NELYO-release.apk` | arm64-v8a + armeabi-v7a | ~8 MB |
+## Project Structure
 
-Built APK/AAB files are generated locally and ignored by Git; publish them as
-GitHub Releases for each version instead of committing binaries.
-
-Package name: `com.nenostudio.nelyo`.
-
-> Important: yt-dlp is written in Python. There is no pure-Java/Kotlin yt-dlp.
-> The app downloads and runs the interpreter internally, so the *user* never runs
-> Python manually. This is the standard way to ship yt-dlp on Android.
-
-## Interface
-
-Version 1.26.12(2) uses the playlist page's warm-paper design as the app-wide default:
-cream `#FFFCF3` background, ink text and olive actions on every screen. Light, Dark
-and Android 12+ Material You dynamic colour are supported on every page, and the
-optional custom accent palette (Olive, Blue, Violet, Rose, Teal, Amber) is applied
-through the same Material 3 theme roles. Two focused screens follow the supplied
-references:
-
-- **Playlist picker** — a full-screen warm-paper page with a close icon, a live
-  "N selected" counter, an olive *Download* action, a two-line instruction header,
-  16:9 thumbnails with channel names, and a persistent *Select all* footer. Downloading
-  from the picker immediately starts the queue; closing it leaves the previous
-  selection untouched. Photo posts switch the same page to a responsive thumbnail grid
-  (2–5 columns depending on screen width) with a format badge, resolution, format and
-  file-size line, and the same live counters and *Select all* / *Download* actions. The
-  full-screen viewer works like the playlist picker: previous/next buttons and swipe
-  gestures navigate, a filmstrip of every photo highlights the current slide, and its
-  selection badges toggle *Select* / *Deselect* without leaving the viewer. Previews
-  reuse the gallery thumbnail instantly and cache the decoded full-size slide, so
-  revisiting or swiping back does not download it again. In dark mode the page switches
-  to the warm dark palette.
-- **Engine setup** — a large progress ring, large percentage, stage line, segmented
-  dot progress, ETA/step text and a single large *Pause / Resume* pill. The palette
-  follows the active theme (paper in light, warm dark in dark) instead of being
-  hard-locked to one mode. Setup starts automatically on first launch; the pill pauses
-  and resumes it. *Details* expands component, network and storage status. Pausing
-  stops the install cooperatively and keeps partial `.part` downloads, so resuming
-  continues instead of starting over.
-
-The main shell uses the same paper palette:
-
-- **Bottom navigation**: Home, Downloads, Logs, Settings. The app bar title follows the
-  active tab.
-- **Home** keeps the task flow in cards: paste/fetch, scan result with thumbnail and
-  audio languages, format chips, audio quality chips, advanced options and progress.
-  Choosing **Audio** hides the video-quality block so only audio targets are offered.
-- **Appearance**: light paper is the default. A Settings option switches between
-  Light / Dark / System. Material You wallpaper color is an optional Android 12+ toggle
-  and is **off by default**, so the paper look is what everyone sees first. A separate
-  accent palette applies Olive, Blue, Violet, Rose, Teal or Amber through the Material 3
-  roles; accents are ignored while dynamic color is on, and every choice is persisted.
-- Quality choices are **filter chips built from the scan** instead of spinners, so only
-  real resolutions are shown and "Best quality" names the real maximum.
-- **Downloads** is a persistent in-app history/queue with live overall + per-item
-  progress, status, quality, Copy link, Pause/Resume, Cancel (active) and Remove
-  (finished) actions.
-- **Logs** is a dedicated dark console with selectable text, Copy and Clear.
-- **Settings** groups appearance (Light/Dark/System, optional dynamic color, custom
-  accent), silent download progress notifications (on/off toggle + themed Permissions
-  screen), download defaults (playlist detection, metadata, thumbnail, subtitle
-  embedding), extra yt-dlp arguments, cookie profiles, engine update and setup/repair.
-- Vector icons throughout, 48dp minimum touch targets, and clear disabled states for
-  actions that are not available yet.
-- Custom adaptive launcher icon (also used as the round icon on supported launchers).
-
-## Features (ported from `yt.py` + Seal-inspired additions)
-
-- **First-run setup page** with the reference ring design, live percentage, stage,
-  ETA, segmented progress, per-component status and permission/connection checks
-  (internet, network type, free space, optional storage permission on Android 9 and
-  older). Setup **starts automatically**; the pill button pauses and resumes it, and
-  completed payload bytes are kept. Downloads resume after interruptions, retry
-  automatically, try multiple mirrors, and install into a staging directory before
-  replacing the engine. The page opens the main app automatically when finished.
-- **SCAN / FETCH flow**: paste a link → tap **Fetch** → indeterminate scanning
-  progress → **What we found** card with thumbnail, title, platform, duration,
-  uploader, number of video formats / max resolution, and every detected audio
-  language with bitrate. The scan also fills the audio-language selector.
-- Video quality selector is built **from the scanned video**: it lists only the
-  resolutions yt-dlp actually reported (for example a 1080p-only video never shows
-  1440p/2160p), and **Best quality** shows the real maximum. Changing the link clears
-  stale scan data, so quality and audio choices always belong to the current video.
-- Audio quality selector is **source-aware**: after a scan it shows the real maximum
-  audio bitrate, offers only MP3 targets at or below that bitrate, and **Best quality**
-  resolves per selected language track so lower-bitrate tracks are not wastefully
-  upsampled. The card also shows “Source audio: up to N kbps”.
-- **Audio selection** with three explicit modes:
-  - *Auto (best track)* — yt-dlp picks the best/default audio track.
-  - *Choose language* — after **Fetch**, pick a language from the spinner, shown
-    with a friendly name and code (e.g. **Bangla (bn)**, **English (en)**, **Hindi (hi)**,
-    **Tamil (ta)**); that exact format ID is downloaded or muxed with the video.
-  - *All audio tracks* — in Audio mode saves one MP3 per language; in Video mode
-    muxes every language into one **MKV** with ffmpeg.
-- Live track summary shows bitrate/extension of the selected language.
-- Merge format mp4 / mkv / webm (yt-dlp uses ffmpeg for merging).
-- Subtitles: none / en / bn / en+bn / all (converted to SRT), with optional
-  **subtitle embedding** in the video container.
-- **YouTube playlist manager** — with "Detect playlists in links" enabled, fetching a
-  playlist URL reads its title, thumbnail, total video count and summed duration, and
-  lists every entry with a thumbnail and channel. Tap *Select videos* to open the
-  full-screen picker: untick individual videos, use *Select all*, and tap *Download*
-  to start only the selection. Each selected entry is downloaded sequentially into a
-  folder named after the playlist; the progress card shows the overall percentage and
-  the Downloads list shows both overall and current-item progress with an "Item N/M"
-  label. Audio-only and video options, all quality/format/codec choices,
-  metadata/thumbnail/subtitle embedding and custom arguments apply to the whole run.
-  Active jobs can be **paused** (partial files kept), **resumed** with yt-dlp's
-  `--continue`, or cancelled. Completed/failed items are counted in history, and an
-  image batch with failures shows **Retry failed** to re-queue only those photos.
-- **Universal image downloader** — links are detected as photo, video or mixed media
-  and every image in a post, slideshow, carousel, album, gallery or collection is
-  listed. Supported platforms include TikTok photo slideshows, Instagram photo posts
-  and carousels, Pinterest pins and boards, Facebook photos and albums, X/Twitter
-  multi-photo posts, Reddit image posts and galleries, plus direct `.jpg` / `.png` /
-  `.webp` / `.avif` / `.heic` URLs. Images are downloaded over HTTPS at their original
-  resolution and kept in their original file format; the gallery shows thumbnail,
-  filename, resolution, format, file size and selection state, and offers full-screen
-  preview. Duplicate URLs are removed automatically. Photo-only posts use a responsive
-  grid in the existing playlist picker and reuse the same selection state, counters,
-  progress card, queue and destination folders as videos. Mixed posts keep the row
-  layout and list photos next to videos. Photo posts also reuse the YouTube-style
-  **Photos / Audio only** switch: *Photos* saves the selected gallery (optionally with
-  the **Also save photo audio** switch), while *Audio only* saves just the slideshow's
-  original sound (MP3) to the Audio folder. TikTok photo links are read from the
-  mobile imagePost payload even when yt-dlp reports the URL as unsupported. Full-size
-  previews download each slide in one request instead of two, reuse the cached
-  thumbnail immediately and keep a small LRU cache, which removes the TikTok photo
-  buffering when opening or swiping the viewer. Failed photos and audio stay in memory
-  and a **Retry failed** button re-queues only those items.
-- **Any yt-dlp site (including age-gated sites)** — because scanning and downloading
-  both go through yt-dlp, every host with a yt-dlp extractor is accepted without a
-  hard-coded allowlist. If no dedicated extractor matches, the scanner retries once
-  with yt-dlp's generic extractor, which covers standard embedded players and direct
-  media. Login walls and age checks (common on adult sites) are handled with the
-  active cookie profile: import browser cookies in Settings → Cookie profiles, mark
-  the profile active, and the same cookies are used for the scan and every download.
-  Each unknown host is saved under its own folder named after the domain instead of a
-  shared "Other" folder, and "Detect playlists in links" downloads an entire
-  collection sequentially. DRM-protected streams are not supported by yt-dlp and are
-  reported as a normal scan failure.
-- **Metadata and thumbnail embedding** — optional `--embed-metadata` for audio/video
-  and `--embed-thumbnail` cover art for MP3 audio.
-- **Custom yt-dlp arguments** — power users can add extra flags (for example
-  `--limit-rate 2M --geo-bypass`) from Settings. Tokens support quoted values.
-- aria2c downloader is installed during setup and works for direct links (and as a
-  faster HTTP downloader). Its shared libraries are fetched like the other engine parts.
-- Cookies file picker for login-gated sites (e.g. Instagram). Picked files are
-  normalised automatically: browser exports often write `.example.com` with the
-  subdomain flag `FALSE`, which CPython's `http.cookiejar` rejects with
-  `invalid Netscape format cookies file`. The app fixes the flag and drops junk
-  lines, so yt-dlp accepts the file. The log shows how many cookies were loaded.
-- **Multiple cookie profiles** in Settings: add a profile manually, import a
-  `cookies.txt`, edit, delete, view cookie counts and timestamps, and tap a profile to
-  make it active. Profiles live in app-private storage, survive restarts, and the
-  active one is used automatically for every scan and download. The home picker imports
-  the chosen file as an "Imported cookies" profile and activates it.
-- "Update yt-dlp" button — downloads the newest stable yt-dlp directly from GitHub
-  releases (with a proper `User-Agent`, redirect handling and clear error messages).
-  The upstream library updater could fail with `failed to update youtube-dl` because
-  it calls GitHub's rate-limited API without a User-Agent; the app no longer uses it.
-- Progress area shows **only the download percentage**; detailed events, warnings and
-  errors stream into the dedicated **Logs** tab. Log writes are buffered, progress
-  updates are throttled, and all chip/spinner/switch state is snapshotted on the UI
-  thread before background work, so downloads stay responsive.
-- **Silent download progress notifications** — live progress bar, item counts, pause,
-  completion and failure states appear in the Android notification bar with sound and
-  vibration disabled (`IMPORTANCE_LOW` silent channel). Toggle them on or off any time
-  in **Settings → Notifications**, or open the themed **Permissions** screen (matching
-  light, dark, custom accent and Material You palettes) to grant notification and
-  legacy storage permissions. Tapping a notification opens the **Downloads** tab.
-- **Download history survives restarts**; jobs interrupted by the app being killed are
-  marked Failed rather than left stuck at "Downloading".
-- Accepts a link pasted into the box or shared from another app.
-
-
-Files are saved to `Download/NELYO/<Platform>/<Video|Audio|Photo>/`
-(with an automatic fallback to app-specific storage if public Downloads is not writable).
-
-## Building from source
-
-Requirements: JDK 17, Android SDK platform 35 + build-tools 35.0.0.
-
-```sh
-cd nelyo-android
-# set local.properties -> sdk.dir=/path/to/android-sdk
-JAVA_HOME=/path/to/jdk-17 ./gradlew assembleDebug   # one universal ARM APK
+```text
+app/src/main/java/com/nenostudio/nelyo/
+├── App.java                     # Theme, dynamic color, accent & global preferences
+├── activities/                  # MainActivity, PlaylistActivity, SetupActivity,
+│                                # CookieActivity, PermissionActivity, LicensesActivity
+├── downloads/                   # DownloadQueueManager, YtdlpRequestBuilder,
+│                                # PhotoDownloader, YtdlpUpdater, DownloadStore
+├── extractors/                  # LinkScanner, ImageExtractor, ScanErrorFormatter
+├── models/                      # DownloadJob, DownloadRecord, DownloadProgressTracker,
+│                                # QualityOptions, AudioTrack, PlaylistEntry, ScanResult
+├── cookies/                     # CookieStore, CookieNormalizer
+├── notifications/               # DownloadNotifier (silent progress channel)
+├── playlists/                   # PlaylistSession
+├── updates/                     # GitHub release update checker, downloader & installer
+├── utils/                       # MediaUrlUtils, LibraryLoader, SafeLaunch
+└── views/                       # RingProgressView, SetupDotsView
 ```
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`.
+---
 
-R8/minification is intentionally disabled in this build. The bundled libraries use
-reflection and dynamic class loading, and the APK is already small because the heavy
-runtime is downloaded on first launch.
+## Building from Source
 
-### Building on an ARM64 Linux host
+### Requirements
+- **JDK 17**
+- **Android SDK** Platform 35 (`compileSdk 35`, `minSdk 24`) & Build-Tools `35.0.0`
 
-Google's `aapt2` is x86-64 only. Use ARM64 build-tools (e.g.
-[Commit451/android-arm-build-tools](https://github.com/Commit451/android-arm-build-tools))
-and add to `~/.gradle/gradle.properties` (not the project file):
+### Commands
+```bash
+git clone https://github.com/nenostudio-dev/NELYO.git
+cd NELYO
 
+# Point Gradle to your Android SDK (or set ANDROID_HOME)
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+
+# Build debug APKs (arm64-v8a, armeabi-v7a, universal)
+./gradlew :app:assembleDebug
+
+# Build release APKs
+./gradlew :app:assembleRelease
 ```
-android.aapt2FromMavenOverride=/path/to/android-sdk/build-tools/35.0.0/aapt2
-```
+
+> **Building on ARM64 Linux / AndroidIDE:** Google's default `aapt2` is x86-64 only. Override it in `~/.gradle/gradle.properties` (never in the repo's `gradle.properties`):
+> ```properties
+> android.aapt2FromMavenOverride=/path/to/android-sdk/build-tools/35.0.0/aapt2
+> ```
+
+---
+
+## Contributing
+
+Contributions, bug fixes, and pull requests are welcome. To keep the codebase clean and visually consistent, please follow these rules before opening a PR.
+
+### 1. Design & Theme Rules (Mandatory)
+
+NELYO uses a **Warm Paper & Olive** Material 3 design language by default, with a matching **Warm Dark** mode, **6 custom accent palettes**, and opt-in **Material You** (Android 12+).
+
+#### Core Palette Reference
+
+| Role | Light (Warm Paper) | Dark (Warm Dark) | Theme Attribute |
+|---|---|---|---|
+| **Primary** | `#55641C` (Olive) | `#C9D19B` (Soft Olive) | `?attr/colorPrimary` |
+| **On Primary** | `#FFFCF3` | `#2B2F15` | `?attr/colorOnPrimary` |
+| **Primary Container** | `#E8EAD2` | `#424A23` | `?attr/colorPrimaryContainer` |
+| **Secondary** | `#5A6133` | `#C3C59A` | `?attr/colorSecondary` |
+| **Background / Surface** | `#FFFCF3` | `#12130F` | `?attr/colorSurface` |
+| **Card Surface** | `#FFFFFF` | `#1A1B16` | `@color/card_bg` |
+| **Panel / Surface Variant** | `#EFE9DA` / `#F4EFE1` | `#26271F` / `#202119` | `?attr/colorSurfaceVariant` |
+| **Primary Text** | `#24221C` (Ink) | `#E8E6DC` | `?attr/colorOnSurface` |
+| **Muted Text** | `#615C50` | `#BDB9AA` | `?attr/colorOnSurfaceVariant` |
+| **Outline / Divider** | `#B8B19D` / `#EAE3D2` | `#8E8B7D` / `#2C2D25` | `?attr/colorOutline` |
+| **Error** | `#A33A32` | `#FFB4AB` | `?attr/colorError` |
+| **Success** | `#4C6A28` | `#B7D48A` | `@color/success` |
+| **Warning** | `#7B5B13` | `#E8C879` | `@color/warning` |
+
+#### Supported Custom Accents
+Surfaces always stay **Warm Paper** (light) or **Warm Dark** (dark); only accent roles change:
+- **Olive (default):** `#55641C` / `#C9D19B`
+- **Blue:** `#2E5AAC` / `#B0C6FF`
+- **Violet:** `#6750A4` / `#D0BCFF`
+- **Rose:** `#9C4055` / `#FFB1C1`
+- **Teal:** `#00696E` / `#80D4DA`
+- **Amber:** `#7A5900` / `#EBC248`
+
+#### UI Guidelines
+- **Never hardcode hex colors in layouts or Java code.** Always use Material 3 theme attributes (`?attr/colorPrimary`, `?attr/colorSurface`, `?attr/colorOnSurface`, etc.) or color resources defined in both `res/values/colors.xml` and `res/values-night/colors.xml`.
+- **Every `Activity` must initialize theming properly:** call `App.applyTheme(this)` *before* `super.onCreate(savedInstanceState)` and `App.applyDynamicColor(this)` immediately after.
+- **Test all visual modes** for any UI change: Light (Warm Paper), Dark (Warm Dark), at least one custom accent, and Material You (if on Android 12+).
+- Use **vector drawables** (`VectorDrawable`) and maintain at least **48dp** touch targets for interactive controls.
+
+### 2. Code & Architecture Rules
+
+- **Keep `MainActivity` lean:** Do not add heavy parsing, networking, or business logic directly to `MainActivity`. Place new code in the matching package (`downloads/`, `extractors/`, `models/`, `utils/`, `cookies/`, `updates/`).
+- **Thread safety:** Snapshot UI state on the main thread before starting background work, and never touch Android `View`s from worker threads.
+- **License header:** Include the SPDX header at the top of every new source file:
+  ```java
+  // SPDX-License-Identifier: GPL-3.0-or-later
+  // Copyright (C) 2026 nenostudio-dev
+  ```
+- **No binaries or secrets:** Never commit `.apk`/`.aab` builds, keystores, personal tokens, or `local.properties`.
+- **Keep R8 disabled** unless reflection/dynamic loading rules for `youtubedl-android` are verified end-to-end.
+
+### 3. Pull Request Workflow
+
+1. **Fork** the repository and create a descriptive branch (`git checkout -b fix/merge-progress` or `feat/new-extractor`).
+2. Keep commits **focused and atomic** with clear commit messages.
+3. Verify the project compiles cleanly before pushing:
+   ```bash
+   ./gradlew :app:assembleDebug
+   ```
+4. Open a **Pull Request** against `main` with a brief summary of what changed, why, and **before/after screenshots** (Light + Dark mode) for any UI updates.
+
+---
 
 ## License
 
-NELYO is free software: you can redistribute it and/or modify it under the terms
-of the GNU General Public License as published by the Free Software Foundation,
-either version 3 of the License, or (at your option) any later version.
+NELYO is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for full terms.
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the [LICENSE](LICENSE) file for the full terms.
-
-Third-party dependencies keep their own licenses; refer to their upstream
-repositories for details.
-
-## Notes / limitations
-
-- **First launch needs internet** (about 56 MB on arm64, 50 MB on 32-bit ARM) and about
-  320 MB free during installation. If it is interrupted, tap Retry: completed bytes are
-  resumed, not re-downloaded. You can also pause setup from the pill button and resume
-  later; partial `.part` payloads are kept. The previously installed engine is left
-  intact until the new one is fully downloaded and verified. After setup no internet is
-  needed until you actually download a video.
-- If you install this build over an older APK that already has the engine extracted,
-  setup is skipped (it checks for the real files, not just a flag). Upgrading from
-  a build without aria2c downloads just that small payload on the next launch.
-- Clearing app data removes the engine; the setup page runs again.
-- YouTube and some other sites frequently change their anti-bot measures. If a download
-  fails, tap **Update yt-dlp** and/or supply a `cookies.txt` from a logged-in browser.
-- **Universal image posts** are downloaded from the original image URLs found in
-  yt-dlp metadata or the platform page/JSON, so they do not use yt-dlp's video
-  pipeline. The original bytes are saved without re-encoding, preserving resolution,
-  quality and metadata. Login-gated posts (Instagram, Facebook, private Reddit
-  communities, X protected accounts) use the active cookie profile. If an image link
-  expires, scan the post again before downloading. Platform HTML/JSON parsers are
-  best-effort and may return fewer images when a site serves a login wall without
-  cookies.
-- Downloading happens while the app is open. If Android kills the app or you swipe it
-  away, active jobs are marked Failed on the next launch and their partial files are
-  kept. Use **Pause** then **Resume** to continue from the partial file instead.
-- YouTube playlist scans use yt-dlp's flat playlist mode for speed, so video formats and
-  audio languages are read from the first entry and applied to every selected video.
-- Aggressive multi-track muxing uses MKV because MP4 does not reliably hold many audio streams.
-- This is a debug build signed with the standard Android debug key; generate your own
-  release keystore before publishing.
+Third-party components (**yt-dlp**, **FFmpeg**, **aria2c**, **CPython**, **youtubedl-android**, **AndroidX**, **Material Components**) remain under their respective licenses.
