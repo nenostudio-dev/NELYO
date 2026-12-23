@@ -39,11 +39,17 @@ public class DownloadRecord {
     public String stage;
     /** Transient live progress detail (e.g. "Video · 1.9MiB/s · ETA 1m38s"); never persisted. */
     public String detail;
+    /** Serialized DownloadJob JSON persisted while resumable so downloads survive app restarts. */
+    public String jobJson;
     /** In-memory snapshot used by "Retry failed"; never persisted. */
-    public com.nenostudio.nelyo.activities.MainActivity.DownloadJob retryJob; // transient in-memory retry snapshot
+    public DownloadJob retryJob; // transient in-memory retry snapshot
 
     public boolean canRetry() {
         return retryJob != null && failedItems > 0 && !active();
+    }
+
+    public boolean canResumeSaved() {
+        return paused() && jobJson != null && !jobJson.isEmpty();
     }
 
     public boolean active() {
@@ -78,6 +84,9 @@ public class DownloadRecord {
         o.put("itemsDone", itemsDone);
         o.put("itemLabel", itemLabel);
         o.put("failedItems", failedItems);
+        if (jobJson != null && !jobJson.isEmpty()) {
+            o.put("jobJson", jobJson);
+        }
         return o;
     }
 
@@ -98,6 +107,8 @@ public class DownloadRecord {
         r.itemsDone = o.optInt("itemsDone", 0);
         r.itemLabel = o.optString("itemLabel", "");
         r.failedItems = o.optInt("failedItems", 0);
+        String savedJob = o.optString("jobJson", "");
+        r.jobJson = savedJob.isEmpty() ? null : savedJob;
         return r;
     }
 }

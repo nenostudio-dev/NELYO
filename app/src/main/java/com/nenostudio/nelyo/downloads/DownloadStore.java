@@ -39,6 +39,15 @@ public final class DownloadStore {
     }
 
     public static void save(Context context, List<DownloadRecord> records) {
+        write(context, records, false);
+    }
+
+    /** Flushes history synchronously; used when the app is stopping or closing. */
+    public static void saveNow(Context context, List<DownloadRecord> records) {
+        write(context, records, true);
+    }
+
+    private static void write(Context context, List<DownloadRecord> records, boolean sync) {
         JSONArray array = new JSONArray();
         int count = Math.min(records.size(), MAX_ITEMS);
         for (int i = 0; i < count; i++) {
@@ -46,7 +55,11 @@ public final class DownloadStore {
                 array.put(records.get(i).toJson());
             } catch (Exception ignored) { }
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY, array.toString()).apply();
+        SharedPreferences.Editor editor = context
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY, array.toString());
+        if (sync) editor.commit();
+        else editor.apply();
     }
 }
