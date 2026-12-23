@@ -800,7 +800,7 @@ public final class SetupManager {
         c.setConnectTimeout(30000);
         c.setReadTimeout(60000);
         c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent", "NELYO/1.26.12(2) (Android)");
+        c.setRequestProperty("User-Agent", "NELYO/1.26.12(4) (Android)");
         c.setRequestProperty("Accept-Encoding", "identity");
         return c;
     }

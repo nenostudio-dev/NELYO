@@ -116,7 +116,7 @@ public final class YtdlpUpdater {
         conn.setInstanceFollowRedirects(false);
         // GitHub blocks requests without a User-Agent — the library updater forgot
         // this, which caused "failed to update youtube-dl".
-        conn.setRequestProperty("User-Agent", "NELYO/1.26.12(2) (Android)");
+        conn.setRequestProperty("User-Agent", "NELYO/1.26.12(4) (Android)");
         conn.setRequestProperty("Accept", "application/octet-stream,application/json");
         return conn;
     }
