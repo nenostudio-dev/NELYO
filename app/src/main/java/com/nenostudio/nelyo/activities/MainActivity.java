@@ -187,6 +187,10 @@ public class MainActivity extends AppCompatActivity {
     private View playlistCard;
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
+    /** Dedicated sequential worker for queued download jobs so scans never block on downloads. */
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    /** FIFO queue of pending download jobs (accessed on main thread). */
+    private final java.util.ArrayDeque<DownloadJob> downloadQueue = new java.util.ArrayDeque<>();
     private final List<Track> tracks = new ArrayList<>();
     /** Selectable entries of the scanned playlist (empty for a single video). */
     private final List<PlaylistEntry> playlistEntries = new ArrayList<>();
@@ -231,6 +235,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile String cookiesPath = null;
     private String lastNormalizedCookies = null;
     private long lastNormalizedCookiesStamp = -1;
+    private volatile boolean scanning = false;
+    private volatile boolean updating = false;
     private volatile boolean busy = false;
     private volatile boolean ready = false;
     /** Set when startup fails; prevents onResume from touching half-bound views. */
@@ -663,7 +669,9 @@ public class MainActivity extends AppCompatActivity {
             }
             DownloadNotifier.cancel(this);
         }
+        downloadQueue.clear();
         executor.shutdownNow();
+        downloadExecutor.shutdownNow();
         uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -707,19 +715,30 @@ public class MainActivity extends AppCompatActivity {
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s]+");
 
     private String extractUrl(String text) {
-        if (text == null) return null;
+        List<String> urls = extractUrls(text);
+        return urls.isEmpty() ? null : urls.get(0);
+    }
+
+    /** Extracts all distinct HTTP(S) URLs from text, preserving order. */
+    private List<String> extractUrls(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null) return out;
         Matcher m = URL_PATTERN.matcher(text);
-        if (!m.find()) return null;
-        String u = m.group();
-        u = u.replaceAll("[.,;:!?)]+$", "");
-        u = u.replaceAll("['\"]+$", "");
-        if (u.contains("instagram.com") || u.contains("instagr.am")) {
-            try {
-                Uri uri = Uri.parse(u);
-                u = uri.getScheme() + "://" + uri.getAuthority() + uri.getPath();
-            } catch (Exception ignored) { }
+        while (m.find()) {
+            String u = m.group();
+            u = u.replaceAll("[.,;:!?)]+$", "");
+            u = u.replaceAll("['\"]+$", "");
+            if (u.contains("instagram.com") || u.contains("instagr.am")) {
+                try {
+                    Uri uri = Uri.parse(u);
+                    u = uri.getScheme() + "://" + uri.getAuthority() + uri.getPath();
+                } catch (Exception ignored) { }
+            }
+            if (!u.isEmpty() && !out.contains(u)) {
+                out.add(u);
+            }
         }
-        return u;
+        return out;
     }
 
     private String detectPlatform(String url) {
@@ -1123,13 +1142,14 @@ public class MainActivity extends AppCompatActivity {
             toast("Enter or paste a valid link first");
             return;
         }
-        if (busy) {
-            toast("A task is already running");
+        if (scanning || updating) {
+            toast(updating ? "Wait for yt-dlp update to finish" : "Scan is already running");
             return;
         }
         final boolean detectPlaylists = playlistSwitch.isChecked();
         final int generation = ++scanGeneration;
-        setBusy(true);
+        scanning = true;
+        refreshBusyUi();
         runOnUiThread(() -> {
             resultsCard.setVisibility(View.GONE);
             playlistCard.setVisibility(View.GONE);
@@ -1140,7 +1160,7 @@ public class MainActivity extends AppCompatActivity {
             scanStatus.setText(detectPlaylists
                     ? "Scanning link… reading videos, formats and languages"
                     : "Scanning link… reading formats and languages");
-            statusText.setText("Scanning link...");
+            if (activeJob == null) statusText.setText("Scanning link...");
             appendLog("Scanning link: " + url);
             scannedUrl = null;
             scannedTitle = null;
@@ -1168,12 +1188,13 @@ public class MainActivity extends AppCompatActivity {
                 final ScanResult result = collectScan(url, detectPlaylists);
                 runOnUiThread(() -> {
                     if (generation != scanGeneration) {
-                        // The link changed while the scan was running.
-                        if (activeJob == null) setBusy(false);
+                        scanning = false;
+                        refreshBusyUi();
                         return;
                     }
                     applyScanResult(url, result);
-                    setBusy(false);
+                    scanning = false;
+                    refreshBusyUi();
                 });
             } catch (Throwable e) {
                 final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -1186,24 +1207,29 @@ public class MainActivity extends AppCompatActivity {
                 if (fallback != null) {
                     runOnUiThread(() -> {
                         if (generation != scanGeneration) {
-                            if (activeJob == null) setBusy(false);
+                            scanning = false;
+                            refreshBusyUi();
                             return;
                         }
                         appendLog("yt-dlp found no video; using the image extractor.");
                         applyScanResult(url, fallback);
-                        setBusy(false);
+                        scanning = false;
+                        refreshBusyUi();
                     });
                     return;
                 }
                 runOnUiThread(() -> {
                     if (generation != scanGeneration) {
-                        if (activeJob == null) setBusy(false);
+                        scanning = false;
+                        refreshBusyUi();
                         return;
                     }
                     scanProgress.setVisibility(View.GONE);
                     scanStatus.setVisibility(View.VISIBLE);
                     scanStatus.setText(friendly);
-                    statusText.setText(noVideo ? "No video found" : "Scan failed");
+                    if (activeJob == null) {
+                        statusText.setText(noVideo ? "No video found" : "Scan failed");
+                    }
                     appendLog("SCAN ERROR: " + msg);
                     if (!friendly.equals(msg)) appendLog(friendly);
                     if (instagram && !hasCookies && isInstagramAuthError(msg)) {
@@ -1211,7 +1237,8 @@ public class MainActivity extends AppCompatActivity {
                     } else if (!hasCookies && isAuthOrAgeError(msg)) {
                         appendLog("TIP: this site wants a sign-in or age check — add a cookie profile in Settings → Cookie profiles.");
                     }
-                    setBusy(false);
+                    scanning = false;
+                    refreshBusyUi();
                 });
             }
         });
@@ -2000,7 +2027,7 @@ public class MainActivity extends AppCompatActivity {
         resultsCard.setVisibility(View.VISIBLE);
         scanProgress.setVisibility(View.GONE);
         scanStatus.setVisibility(View.GONE);
-        statusText.setText("Ready");
+        if (activeJob == null) statusText.setText("Ready");
         updateDownloadActionLabel();
         if (result.imageOnly) {
             appendLog("Scan complete: " + result.title + " | " + result.imageCount
@@ -2122,11 +2149,22 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateDownloadActionLabel() {
         if (downloadBtn == null) return;
+        final boolean canQueue = ready && !scanning && !updating;
+        final boolean queueing = activeJob != null;
+        final String verb = queueing ? "Queue" : "Download";
+        List<String> inputUrls = urlInput == null
+                ? Collections.emptyList()
+                : extractUrls(urlInput.getText().toString().trim());
+        if (inputUrls.size() > 1) {
+            downloadBtn.setText(verb + " " + inputUrls.size() + " links");
+            downloadBtn.setEnabled(canQueue);
+            return;
+        }
         if (imageAudioOnly()) {
             String duration = PlaylistEntry.formatDuration(scannedImageAudioDuration);
-            downloadBtn.setText("Download audio"
+            downloadBtn.setText(verb + " audio"
                     + (duration.isEmpty() ? "" : " (" + duration + ")"));
-            downloadBtn.setEnabled(ready && !busy);
+            downloadBtn.setEnabled(canQueue);
             return;
         }
         boolean audio = includeImageAudio();
@@ -2135,30 +2173,31 @@ public class MainActivity extends AppCompatActivity {
             int selected = selectedPlaylistCount();
             int total = playlistEntries.size();
             if (total == 1) {
-                downloadBtn.setText("Download photo" + audioSuffix);
+                downloadBtn.setText(verb + " photo" + audioSuffix);
             } else if (selected == total) {
-                downloadBtn.setText("Download all photos (" + selected + ")"
+                downloadBtn.setText(verb + " all photos (" + selected + ")"
                         + audioSuffix);
             } else {
-                downloadBtn.setText("Download photos (" + selected + ")" + audioSuffix);
+                downloadBtn.setText(verb + " photos (" + selected + ")" + audioSuffix);
             }
-            downloadBtn.setEnabled(ready && !busy && selected > 0);
+            downloadBtn.setEnabled(canQueue && selected > 0);
         } else if (scannedIsPlaylist && !playlistEntries.isEmpty()) {
             int selected = selectedPlaylistCount();
             if (scannedImageOnly) {
                 downloadBtn.setText(selected == playlistEntries.size()
-                        ? "Download all photos (" + selected + ")" + audioSuffix
-                        : "Download photos (" + selected + ")" + audioSuffix);
+                        ? verb + " all photos (" + selected + ")" + audioSuffix
+                        : verb + " photos (" + selected + ")" + audioSuffix);
             } else {
                 downloadBtn.setText(selected == playlistEntries.size()
-                        ? "Download playlist (" + selected + ")"
-                        : "Download selected (" + selected + ")");
+                        ? verb + " playlist (" + selected + ")"
+                        : verb + " selected (" + selected + ")");
             }
-            downloadBtn.setEnabled(ready && !busy && selected > 0);
+            downloadBtn.setEnabled(canQueue && selected > 0);
         } else {
-            downloadBtn.setText(scannedImageOnly ? "Download photo" + audioSuffix
-                    : "Download");
-            downloadBtn.setEnabled(ready && !busy);
+            downloadBtn.setText(scannedImageOnly
+                    ? verb + " photo" + audioSuffix
+                    : (queueing ? "Add to queue" : "Download"));
+            downloadBtn.setEnabled(canQueue);
         }
     }
 
@@ -2427,39 +2466,110 @@ public class MainActivity extends AppCompatActivity {
     // ------------------------------------------------------------------
 
     private void startDownload() {
-        final String url = extractUrl(urlInput.getText().toString().trim());
-        if (url == null) {
+        final List<String> urls = extractUrls(urlInput.getText().toString().trim());
+        if (urls.isEmpty()) {
             toast("Enter or paste a valid link first");
             return;
         }
-        if (busy) {
-            toast("A task is already running");
+        if (scanning || updating) {
+            toast(updating ? "Wait for yt-dlp update to finish" : "Wait for link scan to finish");
             return;
         }
 
-        // Snapshot every UI selection on the main thread. Background workers
-        // must never read Spinner/Chip/Switch state directly.
-        final boolean audioOnlyPost = imageAudioOnly();
-        final String mediaType = scannedImageOnly
+        // Multiple URLs pasted together (e.g. YouTube + TikTok + Instagram):
+        // queue each link as its own job so every platform gets its own output
+        // folder, temp directory, and independent retry/cancel lifecycle.
+        if (urls.size() > 1) {
+            final String mediaType = type();
+            final Integer height = selectedHeight();
+            final String container = String.valueOf(mergeSpin.getSelectedItem());
+            final String subs = SUBS[subsSpin.getSelectedItemPosition()];
+            final String audioQuality = selectedAudioQuality();
+            final boolean useAria = hasAria2c() && ariaBox.isChecked();
+            final boolean embedMeta = embedMetaSwitch.isChecked();
+            final boolean embedThumb = embedThumbSwitch.isChecked();
+            final boolean embedSubs = embedSubsSwitch.isChecked();
+            final String customArgs = customArgsInput.getText().toString();
+
+            int added = 0;
+            for (String u : urls) {
+                PlaylistEntry entry = new PlaylistEntry();
+                entry.index = 1;
+                entry.title = u;
+                entry.url = u;
+
+                DownloadJob job = new DownloadJob();
+                job.recordId = UUID.randomUUID().toString();
+                job.sourceUrl = u;
+                job.playlist = false;
+                job.playlistTitle = detectPlatform(u);
+                job.mediaType = mediaType;
+                job.height = height;
+                job.container = container;
+                job.subs = subs;
+                job.audioQuality = audioQuality;
+                job.allTracks = false;
+                job.chosen = null;
+                job.tracks = new ArrayList<>();
+                job.useAria = useAria;
+                job.maxAudioKbps = 0;
+                job.embedMeta = embedMeta;
+                job.embedThumb = embedThumb;
+                job.embedSubs = embedSubs;
+                job.customArgs = customArgs;
+                job.entries = new ArrayList<>(Collections.singletonList(entry));
+
+                String quality = "Audio".equals(mediaType)
+                        ? (audioQuality == null ? "Best quality"
+                        : audioQuality.replace("k", " kbps")) + " · MP3"
+                        : (height == null ? "Best quality" : height + "p") + " · " + container;
+
+                DownloadRecord record = new DownloadRecord();
+                record.id = job.recordId;
+                record.kind = "single";
+                record.title = detectPlatform(u) + " · " + u;
+                record.url = u;
+                record.type = mediaType;
+                record.quality = quality;
+                record.status = DownloadRecord.STATUS_QUEUED;
+                record.time = System.currentTimeMillis();
+                record.itemCount = 1;
+                record.itemLabel = "";
+                record.progress = 0;
+                record.itemProgress = 0;
+
+                enqueueJob(job, record, false);
+                added++;
+            }
+            toast("Queued " + added + " downloads");
+            return;
+        }
+
+        final String url = urls.get(0);
+        // Only apply scanned metadata/tracks when the scanned URL matches this link.
+        final boolean matchesScan = url.equals(scannedUrl);
+        final boolean imageOnly = matchesScan && scannedImageOnly;
+        final boolean audioOnlyPost = imageOnly && imageAudioOnly();
+        final String mediaType = imageOnly
                 ? (audioOnlyPost ? "Audio" : "Photo") : type();
-        final Integer height = scannedImageOnly ? null : selectedHeight();
-        final String container = scannedImageOnly ? "original"
+        final Integer height = imageOnly ? null : selectedHeight();
+        final String container = imageOnly ? "original"
                 : String.valueOf(mergeSpin.getSelectedItem());
-        final String subs = scannedImageOnly ? null : SUBS[subsSpin.getSelectedItemPosition()];
-        final String audioQuality = scannedImageOnly ? null : selectedAudioQuality();
-        final boolean all = !scannedImageOnly && allTracks();
-        final Track chosen = scannedImageOnly ? null : chosenTrack();
-        final List<Track> selectedTracks = scannedImageOnly
-                ? new ArrayList<>() : new ArrayList<>(tracks);
-        final boolean useAria = !scannedImageOnly && hasAria2c() && ariaBox.isChecked();
-        final int maxAudioKbps = scannedMaxAudioKbps;
-        final boolean embedMeta = !scannedImageOnly && embedMetaSwitch.isChecked();
-        final boolean embedThumb = !scannedImageOnly && embedThumbSwitch.isChecked();
-        final boolean embedSubs = !scannedImageOnly && embedSubsSwitch.isChecked();
-        final boolean imageAudio = scannedImageOnly && hasScannedImageAudio()
+        final String subs = imageOnly ? null : SUBS[subsSpin.getSelectedItemPosition()];
+        final String audioQuality = imageOnly ? null : selectedAudioQuality();
+        final boolean all = matchesScan && !imageOnly && allTracks();
+        final Track chosen = matchesScan && !imageOnly ? chosenTrack() : null;
+        final List<Track> selectedTracks = matchesScan && !imageOnly
+                ? new ArrayList<>(tracks) : new ArrayList<>();
+        final boolean useAria = !imageOnly && hasAria2c() && ariaBox.isChecked();
+        final int maxAudioKbps = matchesScan ? scannedMaxAudioKbps : 0;
+        final boolean embedMeta = !imageOnly && embedMetaSwitch.isChecked();
+        final boolean embedThumb = !imageOnly && embedThumbSwitch.isChecked();
+        final boolean embedSubs = !imageOnly && embedSubsSwitch.isChecked();
+        final boolean imageAudio = imageOnly && hasScannedImageAudio()
                 && (audioOnlyPost || includeImageAudio());
         final String customArgs = customArgsInput.getText().toString();
-        final boolean isPlaylist = !audioOnlyPost && scannedIsPlaylist
+        final boolean isPlaylist = matchesScan && !audioOnlyPost && scannedIsPlaylist
                 && !playlistEntries.isEmpty();
 
         final List<PlaylistEntry> entries = new ArrayList<>();
@@ -2473,13 +2583,13 @@ public class MainActivity extends AppCompatActivity {
                 toast("Select at least one item in the list");
                 return;
             }
-        } else if (scannedImageOnly && !playlistEntries.isEmpty()) {
+        } else if (imageOnly && !playlistEntries.isEmpty()) {
             // Single photo post: reuse the scanned entry so its image URL is kept.
             entries.add(playlistEntries.get(0));
         } else {
             PlaylistEntry entry = new PlaylistEntry();
             entry.index = 1;
-            entry.title = scannedTitle == null ? url : scannedTitle;
+            entry.title = (matchesScan && scannedTitle != null) ? scannedTitle : url;
             entry.url = url;
             entries.add(entry);
         }
@@ -2488,7 +2598,7 @@ public class MainActivity extends AppCompatActivity {
         job.recordId = UUID.randomUUID().toString();
         job.sourceUrl = url;
         job.playlist = isPlaylist;
-        job.playlistTitle = scannedTitle == null ? "Playlist" : scannedTitle;
+        job.playlistTitle = (matchesScan && scannedTitle != null) ? scannedTitle : "Playlist";
         job.mediaType = mediaType;
         job.height = height;
         job.container = container;
@@ -2507,9 +2617,9 @@ public class MainActivity extends AppCompatActivity {
         job.imageAudio = imageAudio;
         job.imageAudioOnly = audioOnlyPost;
         job.imageAudioUrl = imageAudio ? scannedImageAudioUrl : "";
-        job.imageAudioTitle = scannedImageAudioTitle;
-        job.imageAudioFormat = scannedImageAudioFormat;
-        job.imageAudioDuration = scannedImageAudioDuration;
+        job.imageAudioTitle = imageAudio ? scannedImageAudioTitle : "";
+        job.imageAudioFormat = imageAudio ? scannedImageAudioFormat : "";
+        job.imageAudioDuration = imageAudio ? scannedImageAudioDuration : 0;
 
         String quality;
         if (audioOnlyPost) {
@@ -2519,7 +2629,7 @@ public class MainActivity extends AppCompatActivity {
                     ? "MP3" : scannedImageAudioFormat.toUpperCase(Locale.ROOT);
             quality = "Original sound"
                     + (duration.isEmpty() ? "" : " · " + duration) + " · " + format;
-        } else if (scannedImageOnly) {
+        } else if (imageOnly) {
             quality = "Original resolution · " + entries.size()
                     + (entries.size() == 1 ? " photo" : " photos") + " · original quality"
                     + (imageAudio ? " + audio" : "");
@@ -2530,33 +2640,66 @@ public class MainActivity extends AppCompatActivity {
             quality = (height == null ? "Best quality" : height + "p")
                     + " · " + container;
         }
-        if (isPlaylist && !scannedImageOnly) quality += " · " + entries.size() + " videos";
+        if (isPlaylist && !imageOnly) quality += " · " + entries.size() + " videos";
 
         DownloadRecord record = new DownloadRecord();
         record.id = job.recordId;
         record.kind = isPlaylist ? "playlist" : "single";
         record.title = isPlaylist ? job.playlistTitle
-                : (scannedTitle == null ? url : scannedTitle);
+                : ((matchesScan && scannedTitle != null) ? scannedTitle : url);
         record.url = url;
         record.type = audioOnlyPost ? "Audio · photo post"
-                : scannedImageOnly
+                : imageOnly
                 ? (isPlaylist ? "Photo carousel" : "Photo") + (imageAudio ? " + audio" : "")
                 : (isPlaylist ? "Playlist · " + mediaType : mediaType);
         record.quality = quality;
-        record.status = DownloadRecord.STATUS_STARTING;
+        record.status = DownloadRecord.STATUS_QUEUED;
         record.time = System.currentTimeMillis();
         record.itemCount = entries.size() + (imageAudio ? 1 : 0);
         record.itemLabel = isPlaylist
-                ? (scannedImageOnly ? "Preparing photos…" : "Preparing playlist…")
+                ? (imageOnly ? "Preparing photos…" : "Preparing playlist…")
                 : (audioOnlyPost ? "Preparing original sound…" : "");
         record.progress = 0;
         record.itemProgress = 0;
-        activeDownloadId = record.id;
-        activeJob = job;
-        addDownloadRecord(record);
-        DownloadNotifier.showStarting(this, record.title, record.itemLabel);
 
-        setBusy(true);
+        enqueueJob(job, record, true);
+    }
+
+    /**
+     * Adds a download job to the FIFO queue. Starts immediately if idle,
+     * otherwise keeps it queued in the Downloads tab until the active job ends.
+     */
+    private void enqueueJob(DownloadJob job, DownloadRecord record, boolean announceQueue) {
+        addDownloadRecord(record);
+        if (activeJob == null) {
+            launchJob(job);
+        } else {
+            downloadQueue.addLast(job);
+            int pos = downloadQueue.size();
+            appendLog("Queued (" + detectPlatform(job.sourceUrl) + "): " + record.title
+                    + " · position #" + pos);
+            if (announceQueue) {
+                toast("Added to queue (#" + pos + ")");
+            }
+            refreshBusyUi();
+        }
+    }
+
+    /** Starts a single job on the dedicated sequential download executor. */
+    private void launchJob(DownloadJob job) {
+        DownloadRecord record = findRecord(job.recordId);
+        activeDownloadId = job.recordId;
+        activeJob = job;
+        if (record != null) {
+            record.status = DownloadRecord.STATUS_STARTING;
+            record.progress = 0;
+            record.itemProgress = 0;
+            record.stage = null;
+            record.detail = null;
+            updateRecordView(record);
+            DownloadNotifier.showStarting(this, record.title, record.itemLabel);
+        }
+        refreshBusyUi();
         progressBar.setProgress(0);
         lastProgressPercent = -1;
         lastItemPercent = -1;
@@ -2564,20 +2707,35 @@ public class MainActivity extends AppCompatActivity {
         lastProgressStage = null;
         statusText.setText("0%");
         pauseBtn.setText("Pause");
-        if (audioOnlyPost) {
+
+        if (job.imageAudioOnly) {
             appendLog("Starting audio download · 1 original sound");
         } else {
-            appendLog("Starting " + mediaType.toLowerCase(Locale.ROOT) + " download"
-                    + (isPlaylist
-                    ? " · " + entries.size() + (scannedImageOnly ? " photo(s)" : " video(s)")
-                    + (imageAudio ? " + original sound" : "") : ""));
+            appendLog("Starting " + job.mediaType.toLowerCase(Locale.ROOT)
+                    + " download (" + detectPlatform(job.sourceUrl) + ")"
+                    + (job.playlist
+                    ? " · " + job.entries.size()
+                    + ("Photo".equals(job.mediaType) ? " photo(s)" : " video(s)")
+                    + (job.imageAudio ? " + original sound" : "") : ""));
         }
-        List<String> custom = splitArgs(customArgs);
+        List<String> custom = splitArgs(job.customArgs);
         if (!custom.isEmpty()) {
             appendLog("Custom arguments: " + String.join(" ", custom));
         }
 
-        executor.execute(() -> runJob(job));
+        downloadExecutor.execute(() -> runJob(job));
+    }
+
+    /** Launches the next queued job if no job is currently active. */
+    private void startNextQueuedJob() {
+        if (activeJob != null) return;
+        while (!downloadQueue.isEmpty()) {
+            DownloadJob next = downloadQueue.pollFirst();
+            if (next != null && !next.cancelRequested && !next.finished) {
+                launchJob(next);
+                return;
+            }
+        }
     }
 
     /** Runs one snapshot of the queue. Safe to call again after a pause. */
@@ -3050,15 +3208,32 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Fast internal temp directory for yt-dlp downloads and FFmpeg merging.
-     * Shared storage (/storage/emulated/0) runs over Android FUSE, which makes
-     * multi-pass FFmpeg muxing and metadata/thumbnail embedding dramatically
-     * slower on long videos. Staging in app cache (native ext4/f2fs) and moving
-     * the finished file once to {@code outDir} avoids FUSE random-I/O overhead.
+     * Fast internal temp directory isolated per job so concurrent/queued jobs
+     * from different platforms never collide on intermediate files or partials.
      */
-    private File ytdlpTempDir() {
-        File dir = new File(getCacheDir(), "ytdlp-tmp");
+    private File ytdlpTempDir(String recordId) {
+        String key = (recordId == null || recordId.isEmpty()) ? "default" : recordId;
+        File dir = new File(new File(getCacheDir(), "ytdlp-tmp"), key);
         return isWritableDir(dir) ? dir : null;
+    }
+
+    /** Deletes a finished or cancelled job's temp directory in the background. */
+    private void cleanupJobTempDir(String recordId) {
+        if (recordId == null || recordId.isEmpty()) return;
+        final File dir = new File(new File(getCacheDir(), "ytdlp-tmp"), recordId);
+        executor.execute(() -> deleteRecursively(dir));
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursively(child);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     /**
@@ -3068,8 +3243,9 @@ public class MainActivity extends AppCompatActivity {
      * Note: yt-dlp ignores {@code -P} when {@code -o} is an absolute path, so
      * {@code outputName} must be passed as a relative filename template.
      */
-    private void configureOutputPaths(YoutubeDLRequest req, File outDir, String outputName) {
-        File tempDir = ytdlpTempDir();
+    private void configureOutputPaths(YoutubeDLRequest req, File outDir,
+                                      String outputName, String recordId) {
+        File tempDir = ytdlpTempDir(recordId);
         if (tempDir != null && !tempDir.equals(outDir)) {
             req.addOption("-P", "home:" + outDir.getAbsolutePath());
             req.addOption("-P", "temp:" + tempDir.getAbsolutePath());
@@ -3107,7 +3283,7 @@ public class MainActivity extends AppCompatActivity {
             req.addOption("--convert-subs", "srt");
             if (job.embedSubs) req.addOption("--embed-subs");
         }
-        configureOutputPaths(req, outDir, outputPattern(job, entry, null));
+        configureOutputPaths(req, outDir, outputPattern(job, entry, null), job.recordId);
         if (job.playlist) {
             req.addOption("--download-archive",
                     archiveFile(outDir).getAbsolutePath());
@@ -3133,7 +3309,7 @@ public class MainActivity extends AppCompatActivity {
         req.addOption("--write-info-json");
         if (job.embedMeta) req.addOption("--embed-metadata");
         if (job.embedThumb) req.addOption("--embed-thumbnail");
-        configureOutputPaths(req, outDir, outputPattern(job, entry, lang));
+        configureOutputPaths(req, outDir, outputPattern(job, entry, lang), job.recordId);
         if (job.playlist) {
             req.addOption("--download-archive",
                     archiveFile(outDir).getAbsolutePath());
@@ -3312,7 +3488,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         appendLog("Resuming playlist queue at item " + (job.itemsDone + 1) + ".");
-        executor.execute(() -> runJob(job));
+        downloadExecutor.execute(() -> runJob(job));
     }
 
     private void markPaused(DownloadJob job) {
@@ -3343,6 +3519,35 @@ public class MainActivity extends AppCompatActivity {
         String id = processId;
         if (id != null) YoutubeDL.getInstance().destroyProcessById(id);
         finishJob(job, DownloadRecord.STATUS_CANCELLED);
+    }
+
+    /** Cancels a queued job before it starts without interrupting the active download. */
+    private void cancelRecord(DownloadRecord record) {
+        if (record == null) return;
+        if (record.id.equals(activeDownloadId)) {
+            cancelDownload();
+            return;
+        }
+        if (DownloadRecord.STATUS_QUEUED.equals(record.status)) {
+            java.util.Iterator<DownloadJob> it = downloadQueue.iterator();
+            while (it.hasNext()) {
+                DownloadJob q = it.next();
+                if (record.id.equals(q.recordId)) {
+                    q.cancelRequested = true;
+                    q.finished = true;
+                    it.remove();
+                    break;
+                }
+            }
+            record.status = DownloadRecord.STATUS_CANCELLED;
+            record.stage = null;
+            record.detail = null;
+            record.itemLabel = "Cancelled";
+            updateRecordView(record);
+            DownloadStore.save(this, downloadRecords);
+            appendLog("Removed from queue: " + record.title);
+            refreshBusyUi();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3423,11 +3628,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateYtdlp() {
-        if (busy) {
-            toast("Wait for the current task to finish");
+        if (scanning || updating || activeJob != null || !downloadQueue.isEmpty()) {
+            toast("Wait for downloads and scans to finish before updating yt-dlp");
             return;
         }
-        setBusy(true);
+        updating = true;
+        refreshBusyUi();
         statusText.setText("Updating yt-dlp...");
         appendLog("Checking for a newer yt-dlp release...");
         executor.execute(() -> {
@@ -3437,7 +3643,8 @@ public class MainActivity extends AppCompatActivity {
                     toast(outcome.message);
                     appendLog("yt-dlp update: " + outcome.message);
                     statusText.setText(outcome.message);
-                    setBusy(false);
+                    updating = false;
+                    refreshBusyUi();
                 });
             } catch (Throwable e) {
                 final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -3446,7 +3653,8 @@ public class MainActivity extends AppCompatActivity {
                     appendLog("UPDATE ERROR: " + msg);
                     appendLog("You can still download; only the self-update failed.");
                     statusText.setText("Update failed");
-                    setBusy(false);
+                    updating = false;
+                    refreshBusyUi();
                 });
             }
         });
@@ -3712,7 +3920,7 @@ public class MainActivity extends AppCompatActivity {
      * aborts with "invalid Netscape format cookies file". Normalising the flag
      * (and dropping junk lines) makes those files load correctly.
      */
-    private String preparedCookiesPath() {
+    private synchronized String preparedCookiesPath() {
         // A cookie profile chosen in Settings always wins over a stale path.
         File profile = CookieStore.activeFile(this);
         if (profile != null && profile.isFile()) {
@@ -4151,9 +4359,7 @@ public class MainActivity extends AppCompatActivity {
         pause.setOnClickListener(v -> {
             if (record.id.equals(activeDownloadId)) pauseResumeDownload();
         });
-        cancel.setOnClickListener(v -> {
-            if (record.id.equals(activeDownloadId)) cancelDownload();
-        });
+        cancel.setOnClickListener(v -> cancelRecord(record));
         remove.setOnClickListener(v -> {
             downloadRecords.remove(record);
             DownloadStore.save(this, downloadRecords);
@@ -4215,12 +4421,13 @@ public class MainActivity extends AppCompatActivity {
         }
 
         boolean active = record.active();
-        boolean canRetry = record.canRetry() && activeJob == null;
+        boolean queued = DownloadRecord.STATUS_QUEUED.equals(record.status);
+        boolean canRetry = record.canRetry() && !updating;
         retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
         retry.setEnabled(canRetry);
-        pause.setVisibility(active ? View.VISIBLE : View.GONE);
+        pause.setVisibility(active && !queued ? View.VISIBLE : View.GONE);
         pause.setText(record.paused() ? "Resume" : "Pause");
-        pause.setEnabled(active);
+        pause.setEnabled(active && !queued);
         cancel.setVisibility(active ? View.VISIBLE : View.GONE);
         remove.setVisibility(active ? View.GONE : View.VISIBLE);
     }
@@ -4294,10 +4501,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Finalizes the active record exactly once. */
+    /** Finalizes the active record exactly once and starts the next queued job. */
     private void finishJob(DownloadJob job, String status) {
         if (job == null || job.finished) return;
         job.finished = true;
+        cleanupJobTempDir(job.recordId);
         DownloadRecord record = findRecord(job.recordId);
         if (record != null) {
             record.status = status;
@@ -4330,22 +4538,27 @@ public class MainActivity extends AppCompatActivity {
         // row must be re-bound after clearing activeJob.
         if (record != null) updateRecordView(record);
         DownloadStore.save(this, downloadRecords);
-        setBusy(false);
-        if (DownloadRecord.STATUS_COMPLETED.equals(status)) {
-            progressBar.setProgress(100);
-            statusText.setText("100%");
-            DownloadNotifier.showCompleted(this,
-                    record != null ? record.title : job.playlistTitle,
-                    record != null ? record.itemCount : 1,
-                    job.failedItems);
-        } else if (DownloadRecord.STATUS_CANCELLED.equals(status)) {
-            statusText.setText("Cancelled");
-            DownloadNotifier.cancel(this);
-        } else if (DownloadRecord.STATUS_FAILED.equals(status)) {
-            statusText.setText("Failed");
-            DownloadNotifier.showFailed(this,
-                    record != null ? record.title : job.playlistTitle);
+
+        boolean hasMoreQueued = !downloadQueue.isEmpty();
+        if (!hasMoreQueued) {
+            if (DownloadRecord.STATUS_COMPLETED.equals(status)) {
+                progressBar.setProgress(100);
+                statusText.setText("100%");
+                DownloadNotifier.showCompleted(this,
+                        record != null ? record.title : job.playlistTitle,
+                        record != null ? record.itemCount : 1,
+                        job.failedItems);
+            } else if (DownloadRecord.STATUS_CANCELLED.equals(status)) {
+                statusText.setText("Cancelled");
+                DownloadNotifier.cancel(this);
+            } else if (DownloadRecord.STATUS_FAILED.equals(status)) {
+                statusText.setText("Failed");
+                DownloadNotifier.showFailed(this,
+                        record != null ? record.title : job.playlistTitle);
+            }
         }
+        refreshBusyUi();
+        startNextQueuedJob();
     }
 
     /** Re-queues only the entries that failed in an earlier batch. */
@@ -4356,8 +4569,8 @@ public class MainActivity extends AppCompatActivity {
             toast("Nothing to retry");
             return;
         }
-        if (activeJob != null || busy) {
-            toast("Wait for the current task to finish");
+        if (updating) {
+            toast("Wait for yt-dlp update to finish");
             return;
         }
         DownloadJob source = record.retryJob;
@@ -4401,7 +4614,7 @@ public class MainActivity extends AppCompatActivity {
         retry.url = record.url;
         retry.type = record.type;
         retry.quality = record.quality;
-        retry.status = DownloadRecord.STATUS_STARTING;
+        retry.status = DownloadRecord.STATUS_QUEUED;
         retry.time = System.currentTimeMillis();
         retry.itemCount = entries.size() + (job.imageAudio ? 1 : 0);
         retry.itemLabel = "Retrying " + retry.itemCount + " failed item(s)…";
@@ -4412,26 +4625,13 @@ public class MainActivity extends AppCompatActivity {
         record.retryJob = null;
         updateRecordView(record);
 
-        activeDownloadId = retry.id;
-        activeJob = job;
-        addDownloadRecord(retry);
-        DownloadNotifier.showStarting(this, retry.title, retry.itemLabel);
-
-        setBusy(true);
-        progressBar.setProgress(0);
-        lastProgressPercent = -1;
-        lastItemPercent = -1;
-        lastProgressUiAt = 0;
-        lastProgressStage = null;
-        statusText.setText("0%");
-        pauseBtn.setText("Pause");
         appendLog("Retrying " + retry.itemCount + " failed item(s).");
-        executor.execute(() -> runJob(job));
+        enqueueJob(job, retry, true);
     }
 
     private void clearDownloadHistory() {
-        if (activeDownloadId != null) {
-            toast("Cancel the active download first");
+        if (activeDownloadId != null || !downloadQueue.isEmpty()) {
+            toast("Cancel active and queued downloads first");
             return;
         }
         downloadRecords.clear();
@@ -4489,18 +4689,25 @@ public class MainActivity extends AppCompatActivity {
 
     private void setBusy(boolean b) {
         busy = b;
+        refreshBusyUi();
+    }
+
+    private void refreshBusyUi() {
+        busy = scanning || updating || activeJob != null;
         runOnUiThread(() -> {
-            final boolean canWork = !b && ready;
-            scanBtn.setEnabled(canWork);
-            updateBtn.setEnabled(canWork);
-            updateDownloadActionLabel();
+            final boolean canScan = ready && !scanning && !updating;
             final boolean hasJob = activeJob != null;
+            final boolean canUpdate = ready && !scanning && !updating
+                    && !hasJob && downloadQueue.isEmpty();
+            scanBtn.setEnabled(canScan);
+            updateBtn.setEnabled(canUpdate);
+            updateDownloadActionLabel();
             cancelBtn.setEnabled(hasJob);
             pauseBtn.setEnabled(hasJob);
             pauseBtn.setText(activeJob != null && activeJob.paused ? "Resume" : "Pause");
-            if (themeSpin != null) themeSpin.setEnabled(canWork);
+            if (themeSpin != null) themeSpin.setEnabled(canUpdate);
             if (dynamicColorSwitch != null) {
-                dynamicColorSwitch.setEnabled(canWork && Build.VERSION.SDK_INT >= 31);
+                dynamicColorSwitch.setEnabled(canUpdate && Build.VERSION.SDK_INT >= 31);
             }
         });
     }

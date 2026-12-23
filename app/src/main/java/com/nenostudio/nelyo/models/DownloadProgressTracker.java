@@ -97,12 +97,14 @@ public final class DownloadProgressTracker {
                 }
                 if (count > streamCount) streamCount = count;
             }
-            return new Update(-1, -1, null, "", false, true, false);
+            if (maxPercent < 7) maxPercent = 7;
+            return new Update(maxPercent, -1, null, "Selecting format…", false, true, true);
         }
 
         // 2. Detect stream transitions from "[download] Destination: ..."
         if (trimmed.startsWith("[download] Destination:")) {
-            if (streamIndex < 0) {
+            boolean firstStream = streamIndex < 0;
+            if (firstStream) {
                 streamIndex = 0;
             } else if (sawProgressInStream) {
                 streamIndex++;
@@ -111,6 +113,10 @@ public final class DownloadProgressTracker {
             sawProgressInStream = false;
             loggedBucket = -1;
             inPostProcess = false;
+            if (firstStream) {
+                if (maxPercent < 8) maxPercent = 8;
+                return new Update(maxPercent, -1, null, "Starting download…", false, true, true);
+            }
             return new Update(-1, -1, null, "", false, true, false);
         }
 
@@ -190,10 +196,56 @@ public final class DownloadProgressTracker {
             return new Update(maxPercent, rawInt, null, detail, matchedLine, shouldLog, rawInt >= 100);
         }
 
+        // 6. Map pre-download extraction/preparation steps into 1%..8% so the
+        // progress bar moves smoothly right from the start instead of sitting at 0%.
+        if (streamIndex < 0 && !inPostProcess) {
+            Update prep = detectPreparationStep(trimmed);
+            if (prep != null) return prep;
+        }
+
         return new Update(-1, -1, null, "", false, true, false);
     }
 
-    /** Maps current stream's 0..100% into the overall item's 0..95% download budget. */
+    private Update detectPreparationStep(String line) {
+        String lower = line.toLowerCase(java.util.Locale.ROOT);
+        int target = -1;
+        String detail = null;
+
+        if (lower.contains("extracting url")) {
+            target = Math.max(maxPercent, 1);
+            detail = "Connecting…";
+        } else if (lower.contains("downloading webpage")) {
+            target = Math.max(maxPercent, 2);
+            detail = "Fetching video info…";
+        } else if (lower.contains("client config")
+                || lower.contains("downloading player")
+                || lower.contains("player api json")
+                || lower.contains("downloading android")
+                || lower.contains("downloading ios")
+                || lower.contains("downloading tv")
+                || lower.contains("downloading web")) {
+            target = Math.min(5, Math.max(maxPercent + 1, 3));
+            detail = "Fetching streams…";
+        } else if (lower.contains("solving js") || lower.contains("[jsc:")) {
+            target = Math.max(maxPercent, 6);
+            detail = "Preparing stream…";
+        } else if (lower.contains("m3u8") || lower.contains("mpd")) {
+            target = Math.max(maxPercent, 6);
+            detail = "Loading formats…";
+        } else if (lower.startsWith("[info]") && lower.contains("writing video metadata")) {
+            target = Math.max(maxPercent, 7);
+            detail = "Preparing download…";
+        } else if (lower.startsWith("[download]") && lower.contains("temporary cookies")) {
+            target = Math.max(maxPercent, 8);
+            detail = "Starting download…";
+        }
+
+        if (target < 0) return null;
+        if (target > maxPercent) maxPercent = target;
+        return new Update(maxPercent, -1, null, detail, false, true, true);
+    }
+
+    /** Maps current stream's 0..100% into the overall item's 8..95% download budget. */
     private int mapStreamPercent(float streamPct) {
         double frac = Math.max(0.0, Math.min(1.0, streamPct / 100.0));
         int idx = Math.max(0, streamIndex);
@@ -202,31 +254,31 @@ public final class DownloadProgressTracker {
         double start;
         double span;
         if (total == 1) {
-            start = 0.0;
-            span = audioOnly ? 92.0 : 95.0;
+            start = 8.0;
+            span = audioOnly ? 84.0 : 87.0;
         } else if (total == 2) {
-            // Typical YouTube video + audio: video is ~80-85% of bytes, audio ~15%
+            // Typical YouTube video + audio: video is ~80% of bytes, audio ~15%
             if (idx == 0) {
-                start = 0.0;
-                span = 80.0;
+                start = 8.0;
+                span = 74.0;
             } else {
-                start = 80.0;
-                span = 15.0;
+                start = 82.0;
+                span = 13.0;
             }
         } else {
-            // Multi-audio: video gets 75%, remaining audio tracks split 20%
+            // Multi-audio: video gets 68%, remaining audio tracks split 19%
             if (idx == 0) {
-                start = 0.0;
-                span = 75.0;
+                start = 8.0;
+                span = 68.0;
             } else {
                 int audioTracks = total - 1;
-                double each = 20.0 / audioTracks;
-                start = 75.0 + Math.min(idx - 1, audioTracks - 1) * each;
+                double each = 19.0 / audioTracks;
+                start = 76.0 + Math.min(idx - 1, audioTracks - 1) * each;
                 span = each;
             }
         }
         int mapped = (int) Math.floor(start + frac * span);
-        return Math.max(0, Math.min(95, mapped));
+        return Math.max(8, Math.min(95, mapped));
     }
 
     private String buildDetail(String speed, String eta) {

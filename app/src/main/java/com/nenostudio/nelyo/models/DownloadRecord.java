@@ -8,6 +8,7 @@ import org.json.JSONObject;
 
 /** One row in the in-app download history. */
 public class DownloadRecord {
+    public static final String STATUS_QUEUED = "Queued";
     public static final String STATUS_STARTING = "Starting";
     public static final String STATUS_DOWNLOADING = "Downloading";
     public static final String STATUS_PAUSING = "Pausing…";
@@ -46,7 +47,8 @@ public class DownloadRecord {
     }
 
     public boolean active() {
-        return STATUS_STARTING.equals(status) || STATUS_DOWNLOADING.equals(status)
+        return STATUS_QUEUED.equals(status) || STATUS_STARTING.equals(status)
+                || STATUS_DOWNLOADING.equals(status)
                 || STATUS_PAUSING.equals(status) || STATUS_PAUSED.equals(status);
     }
 
