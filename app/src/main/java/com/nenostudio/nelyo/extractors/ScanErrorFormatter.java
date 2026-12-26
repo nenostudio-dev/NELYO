@@ -42,6 +42,16 @@ public final class ScanErrorFormatter {
                     + "logged in to the site, then scan again.";
         }
 
+        if (lower.contains("no impersonate target is available")
+                || lower.contains("attempting impersonation")) {
+            return "This site requires browser TLS impersonation (curl_cffi), which is not "
+                    + "included in the Android yt-dlp runtime yet. Try importing fresh browser "
+                    + "cookies in Settings → Cookie profiles.";
+        }
+        if (lower.contains("http error 403") || lower.contains("403: forbidden")) {
+            return "Access was denied by the site (HTTP 403 Forbidden). Try importing fresh "
+                    + "browser cookies in Settings → Cookie profiles, or tap Update yt-dlp in Settings.";
+        }
         if (lower.contains("unsupported url")) {
             return "This link is not supported by yt-dlp yet. Tap Update yt-dlp in "
                     + "Settings, or add a cookie profile if the page is login-gated.";
